@@ -7,8 +7,9 @@
 //! frontend has to remember from one frame to the next.
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
+use loopcraft_engine::controllers::{Controllers, Switches, linked, relink, resolve, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
+use loopcraft_engine::prefs;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
 use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
 use serde_json::json;
@@ -19,7 +20,7 @@ use crate::widgets::{self, LINE};
 use crate::{LoopcraftApp, piano};
 
 const PAD: f32 = 12.0;
-const REMOTE: egui::Vec2 = vec2(400.0, 270.0);
+const REMOTE: egui::Vec2 = vec2(460.0, 270.0);
 /// The touch controller: a 4×4 grid of pads beside two octaves of keys, both from C5 up.
 const PAD_SIZE: f32 = 44.0;
 const GAP: f32 = 6.0;
@@ -204,6 +205,7 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
 pub(crate) struct Routing {
     controllers: Controllers,
     links: Vec<ControllerLink>,
+    global: Vec<ControllerLink>,
     /// How many parameters the poll has learned so far: the links only change when it grows.
     pub(crate) learned: usize,
 }
@@ -219,7 +221,7 @@ pub(crate) struct Route {
 
 impl Routing {
     pub(crate) fn new(app: &LoopcraftApp) -> Self {
-        Routing { controllers: app.session.controllers.clone(), links: app.session.project.controllers.clone(), learned: 0 }
+        Routing { controllers: app.session.controllers.clone(), links: app.session.project.controllers.clone(), global: prefs::global_links(), learned: 0 }
     }
 
     /// What `controller.input` does with `control`, after the messages routed before it.
@@ -229,13 +231,13 @@ impl Routing {
             return Route { sent: false, linked: false };
         }
         let waiting = self.controllers.learning.len();
-        if let Some(link) = self.controllers.learn(project, source) {
+        if let Some((link, global)) = self.controllers.learn(project, source) {
             // A link the engine refuses (too many) is refused here too.
-            let _ = relink(&mut self.links, link);
+            let _ = relink(if global { &mut self.global } else { &mut self.links }, link);
         }
         let learned = waiting != self.controllers.learning.len();
         self.learned += usize::from(learned);
-        let linked = self.links.iter().any(|l| (l.channel, l.cc) == source);
+        let linked = resolve(project, &self.links, &self.global, source).is_some();
         Route { sent: learned || linked, linked }
     }
 }
@@ -269,11 +271,13 @@ fn announce(app: &mut LoopcraftApp) {
     if waiting > before
         && let Some(next) = session.controllers.learning.front()
     {
-        app.notice = format!("Move a knob or slider on your controller to link it to {}", target_name(session, next));
+        let every = if next.global { " in every project" } else { "" };
+        app.notice = format!("Move a knob or slider on your controller to link it to {}{every}", target_name(session, &next.target));
     } else if waiting < before
-        && let Some(link) = session.project.controllers.last()
+        && let Some((channel, cc)) = session.controllers.learned()
+        && let Some(target) = linked(&session.project, (channel, cc))
     {
-        app.notice = format!("{} now moves {}", source_name(link), target_name(session, &link.target));
+        app.notice = format!("{} now moves {}", source_name(&ControllerLink { channel, cc, target: target.clone() }), target_name(session, &target));
     }
 }
 
@@ -325,7 +329,8 @@ fn well(ui: &mut Ui, size: egui::Vec2) -> Rect {
     panel.shrink(8.0)
 }
 
-/// The links, each with the controller, what it moves and a button to remove it; above them the
+/// The links, each with the controller, what it moves and buttons to make it global (or the
+/// project's again) and to remove it, the global ones in a section of their own; above them the
 /// two switches and what is waiting for a controller.
 fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     let area = well(ui, REMOTE);
@@ -354,30 +359,46 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     let session = &app.session;
-    let links: Vec<(String, String)> = session.project.controllers.iter().map(|link| (source_name(link), target_name(session, &link.target))).collect();
+    let row = |link: &ControllerLink| (source_name(link), target_name(session, &link.target));
+    let links: Vec<(String, String)> = session.project.controllers.iter().map(row).collect();
+    let global: Vec<(String, String)> = prefs::global_links().iter().map(row).collect();
+    let count = links.len() + global.len();
     let waiting = session.controllers.learning.len();
     let (text, cancel) = state.split_left_right_at_x(state.right() - 70.0);
     let (line, color) = match session.controllers.learning.front() {
-        Some(next) if waiting > 1 => (format!("Waiting for a controller: {} (and {} more)", target_name(session, next), waiting - 1), t::ACCENT()),
-        Some(next) => (format!("Waiting for a controller: {}", target_name(session, next)), t::ACCENT()),
-        None if links.is_empty() => ("Right-click a knob or fader and choose Link to controller…".to_string(), t::TEXT_DIM()),
+        Some(next) if waiting > 1 => (format!("Waiting for a controller: {} (and {} more)", target_name(session, &next.target), waiting - 1), t::ACCENT()),
+        Some(next) => (format!("Waiting for a controller: {}", target_name(session, &next.target)), t::ACCENT()),
+        None if count == 0 => ("Right-click a knob or fader and choose Link to controller…".to_string(), t::TEXT_DIM()),
         None if !remote_on => ("Remote control is off: the links below are not heard".to_string(), t::TEXT_DIM()),
-        None => (format!("{} linked", if links.len() == 1 { "1 controller".to_string() } else { format!("{} controllers", links.len()) }), t::TEXT_DIM()),
+        None => (format!("{} linked", if count == 1 { "1 controller".to_string() } else { format!("{count} controllers") }), t::TEXT_DIM()),
     };
     widgets::label(ui.painter(), text, &line, 12.0, color);
     if waiting > 0 && widgets::text_button(app, ui, "remote.cancel", cancel.shrink2(vec2(0.0, 3.0)), "Cancel", false, "Stop waiting for a controller") {
         app.exec("controller.learn", json!({"cancel": true}));
     }
 
-    widgets::list(app, ui, "remote.list", list, links.len(), |app, ui, n, line| {
-        let Some((source, target)) = links.get(n) else { return };
-        let (text, remove) = line.split_left_right_at_x(line.right() - 64.0);
+    // The project's links, then a heading and the global ones (`remote.global.<n>`).
+    let heading = usize::from(!global.is_empty());
+    widgets::list(app, ui, "remote.list", list, links.len() + heading + global.len(), |app, ui, n, line| {
+        let (is_global, k) = match n.checked_sub(links.len()) {
+            None => (false, n),
+            Some(0) => return widgets::label(ui.painter(), line.shrink2(vec2(4.0, 0.0)), "Global: in every project", 11.0, t::TEXT_DIM()),
+            Some(k) => (true, k - 1),
+        };
+        let Some((source, target)) = (if is_global { global.get(k) } else { links.get(k) }) else { return };
+        let id = if is_global { format!("remote.global.{k}") } else { format!("remote.{k}") };
+        let (text, buttons) = line.split_left_right_at_x(line.right() - 128.0);
+        let (regroup, remove) = buttons.split_left_right_at_fraction(0.5);
         let (from, to) = text.shrink2(vec2(4.0, 0.0)).split_left_right_at_fraction(0.4);
-        app.register(&format!("remote.{n}"), text);
+        app.register(&id, text);
         widgets::label(ui.painter(), from, source, 12.0, t::TEXT_DIM());
         widgets::label(ui.painter(), to, target, 12.0, t::TEXT());
-        if widgets::text_button(app, ui, &format!("remote.{n}.remove"), remove.shrink2(vec2(0.0, 2.0)), "Remove", false, "Remove this link") {
-            app.exec("controller.unlink", json!({"link": n}));
+        let (caption, hint) = if is_global { ("Project", "Make this link this project's own") } else { ("Global", "Make this link work in every project") };
+        if widgets::text_button(app, ui, &format!("{id}.global"), regroup.shrink2(vec2(2.0, 2.0)), caption, false, hint) {
+            app.exec("controller.global", json!({"link": k, "global": !is_global}));
+        }
+        if widgets::text_button(app, ui, &format!("{id}.remove"), remove.shrink2(vec2(0.0, 2.0)), "Remove", false, "Remove this link") {
+            app.exec("controller.unlink", json!({"link": k, "global": is_global}));
         }
     });
 }
@@ -871,15 +892,48 @@ midi.programChange {"program":21}"#;
         assert_eq!(notes.iter().map(|n| n.0).collect::<Vec<_>>(), [ROOT_KEY + 2, ROOT_KEY + 1]);
         assert!(notes[0].1 > 0.95 && notes[1].1 < SOFTEST + 0.05, "{notes:?}");
 
-        // The Remote control window lists the link and removes it.
+        // The Remote control window lists the link, moves it to the global links in a section of
+        // their own and back, and removes it.
         assert!(place(&h, "remote.0").width() > 0.0);
         // A click is whole within one frame: the harness's frames are long, and a slow press is no click.
-        let remove = place(&h, "remote.0.remove").center();
-        h.event(egui::Event::PointerMoved(remove));
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: remove, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        }
-        h.run_steps(3);
+        let click = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str| {
+            let at = place(h, id).center();
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(3);
+        };
+        click(&mut h, "remote.0.global");
+        assert!(h.state().session.project.controllers.is_empty() && prefs::global_links().len() == 1);
+        assert!(place(&h, "remote.global.0").width() > 0.0);
+        click(&mut h, "remote.global.0.global");
+        assert!(h.state().session.project.controllers.len() == 1 && prefs::global_links().is_empty());
+        click(&mut h, "remote.0.remove");
         assert!(h.state().session.project.controllers.is_empty());
+    }
+
+    #[test]
+    fn a_pitch_wheel_learned_as_a_global_link_moves_its_parameter_and_bends_nothing() {
+        let feed = Feed::default();
+        let mut app = LoopcraftApp::new(Session::default()).with_midi_input(Box::new(feed.clone()));
+        let turn = |app: &mut LoopcraftApp, messages: &[[u8; 3]]| {
+            feed.0.borrow_mut().extend_from_slice(messages);
+            app.midi_input();
+        };
+        app.exec("controller.learn", json!({"target": {"type": "channel-pan", "channel": 1}, "global": true}));
+        announce(&mut app);
+        assert!(app.notice.ends_with("link it to Kick pan in every project"), "{}", app.notice);
+        turn(&mut app, &[[0x90, 60, 100], [0xE0, 0x7F, 0x7F]]);
+        assert_eq!(prefs::global_links(), [ControllerLink { channel: 0, cc: PITCH_BEND, target: Target::ChannelPan { channel: 1 } }]);
+        assert!(app.session.project.controllers.is_empty() && app.bent.is_none(), "taken by the link, the wheel bends nothing");
+        announce(&mut app);
+        assert_eq!(app.notice, "Pitch wheel (ch 1) now moves Kick pan");
+
+        // In a new project too.
+        app.exec("file.new", json!({}));
+        app.exec("options.midiRemote", json!({"on": true}));
+        turn(&mut app, &[[0xE0, 0, 0]]);
+        assert!(app.session.project.channels[0].pan < 0.0 && app.bent.is_none());
     }
 }

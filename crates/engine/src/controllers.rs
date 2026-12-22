@@ -6,7 +6,10 @@
 //! and pitch of channels, their note settings, volume, pan and sends of mixer tracks, plugin
 //! parameters, effect mix and switch, the tempo, a control of the control surface), so no control has to report what it changed. A link ([`ControllerLink`]) is project data: its target is one of
 //! the project's channels or mixer tracks. The switches belong to the machine and are kept with
-//! the preferences.
+//! the preferences, as are the global links ([`crate::prefs::Prefs::global_links`]), which work in
+//! every project: a controller the project has a link of its own for moves that link, and a
+//! global link whose target the project lacks is skipped. Making a link global or the project's
+//! again changes the project's links as an undo step; the global links are not undone.
 //!
 //! A frontend sends what its MIDI inputs deliver through `controller.input`. A value lands on its
 //! target through [`loopcraft_project::Project::apply_automation`], the one place that maps 0–1
@@ -72,7 +75,8 @@ pub const COMMANDS: &[Command] = &[
         "Link to controller",
         "",
         "",
-        "target? (as automation.add takes it; the last tweaked parameter when omitted), cancel? (nothing waits any more)",
+        "target? (as automation.add takes it; the last tweaked parameter when omitted), global? (the link learned works in every project), \
+         cancel? (nothing waits any more)",
         learn,
     ),
     cmd(
@@ -80,10 +84,26 @@ pub const COMMANDS: &[Command] = &[
         "Link a controller",
         "",
         "",
-        "target (as automation.add takes it), cc (0–127; 128 is the pitch wheel), channel? (MIDI channel 0–15)",
+        "target (as automation.add takes it), cc (0–127; 128 is the pitch wheel), channel? (MIDI channel 0–15), \
+         global? (kept with the preferences: works in every project that has the target, where the project has no link for the controller)",
         link,
     ),
-    cmd("controller.unlink", "Remove controller link", "", "", "link (its place in the project's controllers)", unlink),
+    cmd(
+        "controller.unlink",
+        "Remove controller link",
+        "",
+        "",
+        "link (its place in the project's controllers, or in the global links with global), global?",
+        unlink,
+    ),
+    cmd(
+        "controller.global",
+        "Make controller link global or per-project",
+        "",
+        "",
+        "link (its place in the list it is in), global (true: the project's link there works in every project; false: the global link there becomes this project's)",
+        regroup,
+    ),
     no_history(cmd("controller.input", "Controller moved", "", "", "cc (0–127; 128 is the pitch wheel), value (0–1), channel? (MIDI channel 0–15)", input)),
     no_history(cmd(
         "controller.clock",
@@ -151,8 +171,18 @@ pub struct Tweak {
     pub label: String,
 }
 
+/// A parameter that waits for a controller, and whether the link learned for it works in every
+/// project (`global` in `engine.inspect`, left out when not).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Waiting {
+    #[serde(flatten)]
+    pub target: Target,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub global: bool,
+}
+
 /// The controller state of a session; `controllers` in `engine.inspect`. The links themselves
-/// are in the project.
+/// are in the project and the preferences.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Controllers {
     #[serde(flatten)]
@@ -161,7 +191,7 @@ pub struct Controllers {
     pub multilink: bool,
     pub last_tweaked: Option<Tweak>,
     /// The parameters waiting for a controller: the first to wait is the first linked.
-    pub learning: VecDeque<Target>,
+    pub learning: VecDeque<Waiting>,
     /// The controller the last link was learned from. What more it sends moves that link; it
     /// does not take the next parameter in line.
     #[serde(skip)]
@@ -201,14 +231,19 @@ impl Controllers {
     /// What a move of the controller `source` (MIDI channel, controller number) learns, as
     /// `controller.input` takes it: the first parameter waiting, unless it is the controller the
     /// last link was learned from. `None` when nothing is learned, or when the parameter has left
-    /// the project since (it is still taken from the queue).
-    pub fn learn(&mut self, project: &Project, source: (u8, u8)) -> Option<ControllerLink> {
+    /// the project since (it is still taken from the queue). With it, whether the link is global.
+    pub fn learn(&mut self, project: &Project, source: (u8, u8)) -> Option<(ControllerLink, bool)> {
         if self.learned == Some(source) {
             return None;
         }
-        let target = self.learning.pop_front()?;
+        let Waiting { target, global } = self.learning.pop_front()?;
         self.learned = Some(source);
-        project.automation_scale(&target).is_some().then_some(ControllerLink { channel: source.0, cc: source.1, target })
+        project.automation_scale(&target).is_some().then_some((ControllerLink { channel: source.0, cc: source.1, target }, global))
+    }
+
+    /// The controller (MIDI channel, controller number) the last link was learned from.
+    pub fn learned(&self) -> Option<(u8, u8)> {
+        self.learned
     }
 
     /// Another project: what was tweaked and what waited were the old one's.
@@ -217,10 +252,17 @@ impl Controllers {
         self.learning.clear();
     }
 
-    fn wait_for(&mut self, target: Target) {
-        if !self.learning.contains(&target) && self.learning.len() < MAX_LINKS {
-            self.learning.push_back(target);
-        }
+    /// Puts `target` in line, once (a per-project link until said otherwise); `None` when the line is full.
+    fn wait_for(&mut self, target: Target) -> Option<&mut Waiting> {
+        let at = match self.learning.iter().position(|waiting| waiting.target == target) {
+            Some(at) => at,
+            None if self.learning.len() < MAX_LINKS => {
+                self.learning.push_back(Waiting { target, global: false });
+                self.learning.len() - 1
+            }
+            None => return None,
+        };
+        self.learning.get_mut(at)
     }
 }
 
@@ -287,9 +329,17 @@ pub(crate) fn moved(s: &Session, id: &str, p: &Value) -> Option<Target> {
     linked(&s.project, source(p).ok()?)
 }
 
-/// What the controller `source` (MIDI channel, controller number) is linked to.
-fn linked(project: &Project, source: (u8, u8)) -> Option<Target> {
-    project.controllers.iter().find(|l| (l.channel, l.cc) == source).map(|l| l.target.clone())
+/// What the controller `source` (MIDI channel, controller number) moves in `project`: its link in
+/// `links`, else its link in `global` when the project has that target.
+pub fn resolve<'a>(project: &Project, links: &'a [ControllerLink], global: &'a [ControllerLink], source: (u8, u8)) -> Option<&'a Target> {
+    let of = |links: &'a [ControllerLink]| links.iter().find(|l| (l.channel, l.cc) == source).map(|l| &l.target);
+    of(links).or_else(|| of(global).filter(|target| project.automation_scale(target).is_some()))
+}
+
+/// What the controller `source` (MIDI channel, controller number) is linked to in `project`, by
+/// its own links or the global ones.
+pub fn linked(project: &Project, source: (u8, u8)) -> Option<Target> {
+    crate::prefs::with(|prefs| resolve(project, &project.controllers, &prefs.global_links, source).cloned())
 }
 
 /// Follows the command that just ran: a parameter it set is the last tweaked one, and with
@@ -454,40 +504,91 @@ fn learn(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"waiting": 0}));
     }
     let (target, label) = if p.get("target").is_some() { target(s, p)? } else { target(s, &json!({"target": last_tweaked(s)?}))? };
+    let global = flag(p, "global")?.unwrap_or(false);
     let c = &mut s.controllers;
     // Asked for by name: the next controller is the one, even the one that was just linked.
     (c.switches.midi_remote, c.learned) = (true, None);
-    c.wait_for(target);
+    if let Some(waiting) = c.wait_for(target) {
+        waiting.global = global;
+    }
     Ok(json!({"waiting": c.learning.len(), "label": label}))
 }
 
-fn connect(s: &mut Session, link: ControllerLink) -> Result<usize> {
-    relink(&mut s.edit().controllers, link)
+/// Adds `link` to the project's links, or to the global ones; with it, why the global ones were
+/// not saved (null when they were, or are untouched).
+fn connect(s: &mut Session, link: ControllerLink, global: bool) -> Result<(usize, Value)> {
+    if global { globally(s, |links| relink(links, link)) } else { Ok((relink(&mut s.edit().controllers, link)?, Value::Null)) }
+}
+
+/// Changes the global links and saves them with the preferences; with what `change` gave, why
+/// they were not saved (null when they were).
+fn globally<T>(s: &mut Session, change: impl FnOnce(&mut Vec<ControllerLink>) -> Result<T>) -> Result<(T, Value)> {
+    let mut prefs = s.prefs();
+    let done = change(&mut prefs.global_links)?;
+    let out = crate::prefs::commit(s, prefs)?;
+    Ok((done, out["warning"].clone()))
+}
+
+/// `out`, with the warning `globally` gave when there is one.
+fn warned(mut out: Value, warning: Value) -> Value {
+    if !warning.is_null() {
+        out["warning"] = warning;
+    }
+    out
 }
 
 /// One parameter per controller and one controller per parameter: a new link replaces both.
 pub fn relink(links: &mut Vec<ControllerLink>, link: ControllerLink) -> Result<usize> {
     links.retain(|l| (l.channel, l.cc) != (link.channel, link.cc) && l.target != link.target);
     if links.len() >= MAX_LINKS {
-        return Err(Error::BadParam(format!("a project holds at most {MAX_LINKS} controller links")));
+        return Err(Error::BadParam(format!("a project, and the global links, hold at most {MAX_LINKS} controller links each")));
     }
     links.push(link);
     Ok(links.len() - 1)
 }
 
+/// Takes the link at `i` out of `links`.
+fn take(links: &mut Vec<ControllerLink>, i: usize) -> Result<ControllerLink> {
+    if i >= links.len() {
+        return Err(missing("controller link", i));
+    }
+    Ok(links.remove(i))
+}
+
 fn link(s: &mut Session, p: &Value) -> Result<Value> {
     let ((target, label), (channel, cc)) = (target(s, p)?, source(p)?);
-    Ok(json!({"link": connect(s, ControllerLink { channel, cc, target })?, "label": label}))
+    let global = flag(p, "global")?.unwrap_or(false);
+    let (at, warning) = connect(s, ControllerLink { channel, cc, target }, global)?;
+    let out = if global { json!({"link": at, "label": label, "global": true}) } else { json!({"link": at, "label": label}) };
+    Ok(warned(out, warning))
 }
 
 fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need_index(p, "link")?;
-    let links = &mut s.edit().controllers;
-    if i >= links.len() {
-        return Err(missing("controller link", i));
+    if flag(p, "global")? == Some(true) {
+        let (_, warning) = globally(s, |links| take(links, i))?;
+        return Ok(warned(Value::Null, warning));
     }
-    links.remove(i);
+    take(&mut s.edit().controllers, i)?;
     Ok(Value::Null)
+}
+
+/// Moves a link between the project's links and the global ones. One that joins the project must
+/// name something the project has.
+fn regroup(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need_index(p, "link")?;
+    let global = flag(p, "global")?.ok_or_else(|| Error::BadParam("'global' (true or false: the list the link goes to) is required".into()))?;
+    if global {
+        let link = s.project.controllers.get(i).cloned().ok_or_else(|| missing("controller link", i))?;
+        let (at, warning) = globally(s, |links| relink(links, link))?;
+        take(&mut s.edit().controllers, i)?;
+        return Ok(warned(json!({"link": at, "global": true}), warning));
+    }
+    let link = crate::prefs::with(|prefs| prefs.global_links.get(i).cloned()).ok_or_else(|| missing("global controller link", i))?;
+    describe(s, &link.target)?;
+    let at = relink(&mut s.edit().controllers, link)?;
+    let (_, warning) = globally(s, |links| take(links, i))?;
+    Ok(warned(json!({"link": at, "global": false}), warning))
 }
 
 fn input(s: &mut Session, p: &Value) -> Result<Value> {
@@ -495,8 +596,8 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.controllers.switches.midi_remote {
         return Ok(json!({"ignored": true}));
     }
-    if let Some(link) = s.controllers.learn(&s.project, (channel, cc)) {
-        connect(s, link)?;
+    if let Some((link, global)) = s.controllers.learn(&s.project, (channel, cc)) {
+        connect(s, link, global)?;
     }
     let Some(target) = linked(&s.project, (channel, cc)) else {
         return Ok(json!({"linked": false}));
@@ -698,6 +799,86 @@ mod tests {
         run(&mut s, "channel.remove", json!({"channel": 0}));
         assert_eq!(target_name(&s, &Target::ChannelVolume { channel: 1 }), "(gone)");
         run(&mut s, "controller.input", json!({"cc": 20, "value": 0.0}));
+    }
+
+    #[test]
+    fn a_global_link_moves_its_parameter_in_every_project_unless_the_project_links_the_controller() {
+        let mut s = Session::default();
+        let master = Target::InsertVolume { insert: 0 };
+        let out = run(&mut s, "controller.link", json!({"target": master, "cc": 20, "channel": 0, "global": true}));
+        assert_eq!(out, json!({"link": 0, "label": "Master volume", "global": true}));
+        assert!(s.project.controllers.is_empty() && !s.can_undo(), "kept with the preferences, not the project");
+
+        // Another project hears it.
+        run(&mut s, "file.new", json!({}));
+        run(&mut s, "options.midiRemote", json!({"on": true}));
+        assert_eq!(run(&mut s, "controller.input", json!({"cc": 20, "value": 0.5})), json!({"linked": true, "target": master}));
+        let level = s.project.automation_scale(&master).map(|scale| scale.units(0.5));
+        assert_eq!(Some(s.project.mixer[0].volume), level);
+
+        // The project's own link on the controller wins; another MIDI channel is another controller.
+        let kick = s.project.channels[0].id;
+        run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": kick}, "cc": 20}));
+        run(&mut s, "controller.input", json!({"cc": 20, "value": 0.25}));
+        assert_eq!((s.project.channels[0].volume, Some(s.project.mixer[0].volume)), (0.25, level));
+        let (volumes, master_volume) = (s.project.channels.iter().map(|ch| ch.volume).collect::<Vec<_>>(), s.project.mixer[0].volume);
+        assert_eq!(run(&mut s, "controller.input", json!({"cc": 20, "channel": 1, "value": 1.0})), json!({"linked": false}));
+        assert_eq!((s.project.channels.iter().map(|ch| ch.volume).collect::<Vec<_>>(), s.project.mixer[0].volume), (volumes, master_volume));
+
+        // Read again from disk, as the next start of the app does, it is still there.
+        crate::prefs::reload();
+        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 20, target: master }]);
+    }
+
+    #[test]
+    fn a_global_link_is_learned_moved_between_lists_and_skipped_where_its_target_is_missing() {
+        let mut s = Session::default();
+        let hat = s.project.channels[2].id;
+        let pan = Target::ChannelPan { channel: hat };
+        run(&mut s, "controller.learn", json!({"target": pan, "global": true}));
+        assert_eq!(s.inspect()["controllers"]["learning"], json!([{"type": "channel-pan", "channel": hat, "global": true}]));
+        run(&mut s, "controller.input", json!({"cc": 21, "value": 1.0}));
+        assert_eq!((s.project.controllers.len(), s.project.channels[2].pan), (0, 1.0));
+        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 21, target: pan.clone() }]);
+
+        // It joins the project as an undo step that leaves the global links alone (undone, it is in
+        // neither list until redone), and goes global again.
+        assert_eq!(run(&mut s, "controller.global", json!({"link": 0, "global": false})), json!({"link": 0, "global": false}));
+        assert_eq!((s.project.controllers.len(), crate::prefs::global_links().len()), (1, 0));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((s.project.controllers.len(), crate::prefs::global_links().len()), (0, 0));
+        run(&mut s, "edit.redo", json!({}));
+        run(&mut s, "controller.global", json!({"link": 0, "global": true}));
+        assert_eq!((s.project.controllers.len(), crate::prefs::global_links().len()), (0, 1));
+        for bad in [json!({"link": 1, "global": true}), json!({"link": 1, "global": false}), json!({"link": 0})] {
+            assert!(s.execute("controller.global", &bad).is_err(), "{bad}");
+        }
+
+        // A project without its target skips it without error, and cannot take it.
+        run(&mut s, "channel.remove", json!({"channel": 2}));
+        assert_eq!(run(&mut s, "controller.input", json!({"cc": 21, "value": 0.0})), json!({"linked": false}));
+        assert!(s.execute("controller.global", &json!({"link": 0, "global": false})).is_err());
+        assert_eq!(crate::prefs::global_links().len(), 1);
+        assert!(s.execute("controller.unlink", &json!({"link": 1, "global": true})).is_err());
+        run(&mut s, "controller.unlink", json!({"link": 0, "global": true}));
+        assert!(crate::prefs::global_links().is_empty());
+    }
+
+    #[test]
+    fn global_links_set_with_the_preferences_are_kept_as_controller_link_keeps_them() {
+        let mut s = Session::default();
+        let volume = |channel: u32| json!({"type": "channel-volume", "channel": channel});
+        let link = |channel: u8, cc: u8, target: Value| json!({"channel": channel, "cc": cc, "target": target});
+        let links = [
+            link(0, 7, volume(1)),
+            link(16, 7, volume(2)),
+            link(0, 129, volume(2)),
+            link(0, 7, volume(3)),
+            link(0, 8, volume(3)),
+            link(0, 9, json!({"type": "channel-plugin-param", "channel": 1, "id": 0})),
+        ];
+        run(&mut s, "options.set", json!({"global_links": links}));
+        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 8, target: Target::ChannelVolume { channel: 3 } }]);
     }
 
     #[test]
