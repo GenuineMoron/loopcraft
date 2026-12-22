@@ -64,7 +64,8 @@ Select automation clips of one parameter that follow each other, each starting w
 ends (on one track or on several), open the menu of one of them and choose **Merge selected clips**.
 One new clip takes their place on the first clip's track: its curve is what each of them played, at
 the same song positions, and it drives the first clip's parameter. Where two clips meet at the same
-level the new curve has a single point.
+level the new curve has a single point. The selected clips must have matching Min and Max
+settings. The merged clip keeps that output range, including when it is inverted.
 
 The curves of the clips you merged stay as they were, so their other placements in the playlist play
 on unchanged. Undo brings the clips back. Clips with a gap between them, overlapping clips, clips of
@@ -105,6 +106,20 @@ Trimmed clips and clips that start partway through the curve keep their length.
 Along the bottom: **Simplify** (drops points a straight line already covers, within the tolerance in
 the box beside Paste), **Flip vertically**, **Flip horizontally**, **Copy**, **Paste** (after the
 curve's end), **Delete**, **Scale levels** and **LFO…**.
+
+## Output range
+
+Choose **Properties and LFO…** in the clip's menu or **LFO…** in the editor. **Min** sets the
+output at the bottom of the curve and **Max** sets it at the top. Both knobs show the target's
+units, such as dB for a mixer fader. Set **Min** above **Max** to invert the response.
+
+The range applies after the LFO, even when the LFO is off. For example, a range of 0.4 to 0.8
+sends a level of 0.6 at the midpoint. The points and the Playlist drawing stay the same.
+Double-click each knob to restore the full range.
+
+Recording a fader or linked controller writes the curve level for the requested output.
+Moves beyond the range record at the nearest endpoint. When Min and Max match, the clip sends
+that single level. An enabled LFO still modulates the recorded curve before the range is applied.
 
 ## LFO
 

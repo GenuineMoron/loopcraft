@@ -1869,13 +1869,26 @@ mod tests {
             let points = vec![AutoPoint { mode, ..AutoPoint::at(0, scale.level(1.0)) }, AutoPoint::at(96, scale.level(3.0))];
             s.edit().automation.push(AutomationClip { target: target.clone(), points, ..AutomationClip::default() });
         }
+        for min_row in [1.0, 3.0] {
+            let points = vec![AutoPoint::at(0, 0.0), AutoPoint::at(96, 1.0)];
+            s.edit().automation.push(AutomationClip {
+                target: target.clone(),
+                min: scale.level(min_row),
+                max: scale.level(1.0),
+                points,
+                ..AutomationClip::default()
+            });
+        }
         let ids = |s: &Session| s.project.channels.iter().map(|ch| ch.id).collect::<Vec<_>>();
         // The channel clip `clip` picks at `tick`, by its id.
         let picks = |s: &Session, clip: usize, tick: f64| {
-            let row = scale.units(s.project.automation[clip].curve_at(tick).unwrap_or(0.0)).round() as usize;
+            let row = scale.units(s.project.automation[clip].value_at(tick, s.project.tempo).unwrap_or(0.0)).round() as usize;
             s.project.channels.get(row.wrapping_sub(1)).map(|ch| ch.id)
         };
         let was = ids(&s);
+        let ranged = |s: &Session| [picks(s, 2, 48.0), picks(s, 3, 0.0), picks(s, 3, 96.0)];
+        let ranged_before = ranged(&s);
+        assert_eq!(ranged_before, [Some(was[0]), Some(was[2]), Some(was[0])]);
         let picked = |s: &Session| [picks(s, 0, 0.0), picks(s, 0, 48.0), picks(s, 0, 96.0), picks(s, 1, 0.0), picks(s, 1, 48.0), picks(s, 1, 96.0)];
         assert_eq!(picked(&s), [Some(was[0]), Some(was[0]), Some(was[2]), Some(was[0]), Some(was[1]), Some(was[2])]);
         // Row 3 moves to the bottom and a channel comes in at the top: every point picks the channel
@@ -1884,6 +1897,7 @@ mod tests {
         run(&mut s, "channel.move", json!({"channel": 2, "to": last}));
         run(&mut s, "channel.add", json!({"kind": "triple-osc", "at": 0}));
         let now = ids(&s);
+        assert_eq!(ranged(&s), ranged_before);
         let [held_start, held_middle, held_end, start, middle, end] = picked(&s);
         assert_eq!((held_start, held_middle, held_end, start, end), (Some(was[0]), Some(was[0]), Some(was[2]), Some(was[0]), Some(was[2])));
         let middle_row = now.iter().position(|id| Some(*id) == middle).map(|at| at + 1);
