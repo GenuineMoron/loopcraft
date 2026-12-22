@@ -1539,7 +1539,7 @@ pub const LINE: f32 = 24.0;
 /// lines on screen are laid out.
 pub fn list(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, area: Rect, count: usize, mut line: impl FnMut(&mut LoopcraftApp, &Ui, usize, Rect)) {
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(id));
-    ui.set_clip_rect(area);
+    ui.shrink_clip_rect(area);
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut ui, LINE, count, |ui, range| {
         for n in range {
