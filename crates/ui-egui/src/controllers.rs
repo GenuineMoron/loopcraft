@@ -10,7 +10,7 @@ use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
-use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
+use loopcraft_project::{ClipSource, ControllerLink, Mapping, Project, ROOT_KEY};
 use serde_json::json;
 
 use crate::midi::MidiControl;
@@ -19,7 +19,7 @@ use crate::widgets::{self, LINE};
 use crate::{LoopcraftApp, piano};
 
 const PAD: f32 = 12.0;
-const REMOTE: egui::Vec2 = vec2(400.0, 270.0);
+const REMOTE: egui::Vec2 = vec2(520.0, 270.0);
 /// The touch controller: a 4×4 grid of pads beside two octaves of keys, both from C5 up.
 const PAD_SIZE: f32 = 44.0;
 const GAP: f32 = 6.0;
@@ -354,7 +354,7 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     let session = &app.session;
-    let links: Vec<(String, String)> = session.project.controllers.iter().map(|link| (source_name(link), target_name(session, &link.target))).collect();
+    let links = session.project.controllers.clone();
     let waiting = session.controllers.learning.len();
     let (text, cancel) = state.split_left_right_at_x(state.right() - 70.0);
     let (line, color) = match session.controllers.learning.front() {
@@ -369,13 +369,22 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("controller.learn", json!({"cancel": true}));
     }
 
+    let mappings = Mapping::ALL.map(Mapping::label);
     widgets::list(app, ui, "remote.list", list, links.len(), |app, ui, n, line| {
-        let Some((source, target)) = links.get(n) else { return };
+        let Some(link) = links.get(n) else { return };
         let (text, remove) = line.split_left_right_at_x(line.right() - 64.0);
+        let (text, shape) = text.split_left_right_at_x(text.right() - 128.0);
         let (from, to) = text.shrink2(vec2(4.0, 0.0)).split_left_right_at_fraction(0.4);
         app.register(&format!("remote.{n}"), text);
-        widgets::label(ui.painter(), from, source, 12.0, t::TEXT_DIM());
-        widgets::label(ui.painter(), to, target, 12.0, t::TEXT());
+        widgets::label(ui.painter(), from, &source_name(link), 12.0, t::TEXT_DIM());
+        widgets::label(ui.painter(), to, &target_name(&app.session, &link.target), 12.0, t::TEXT());
+        let current = Mapping::ALL.iter().position(|m| *m == link.mapping);
+        let hint = "How the controller moves the parameter";
+        let id = format!("remote.{}.{}.{:?}.mapping", link.channel, link.cc, link.target);
+        let picked = widgets::dropdown(app, ui, &id, shape.shrink2(vec2(4.0, 2.0)), link.mapping.label(), &mappings, current, hint);
+        if let Some(mapping) = picked.and_then(|m| Mapping::ALL.get(m)).filter(|m| **m != link.mapping) {
+            app.exec("controller.set", json!({"link": n, "mapping": mapping}));
+        }
         if widgets::text_button(app, ui, &format!("remote.{n}.remove"), remove.shrink2(vec2(0.0, 2.0)), "Remove", false, "Remove this link") {
             app.exec("controller.unlink", json!({"link": n}));
         }
@@ -452,7 +461,7 @@ mod tests {
     use std::rc::Rc;
 
     use loopcraft_engine::Session;
-    use loopcraft_project::{ControllerLink, PITCH_BEND, PPQ, Target};
+    use loopcraft_project::{ControllerLink, Mapping, PITCH_BEND, PPQ, Target};
     use serde_json::Value;
 
     use loopcraft_midi::sync::{CLOCK, CONTINUE, Master, START, STOP};
@@ -547,7 +556,10 @@ mod tests {
         assert!(app.notice.contains("link it to Kick volume") && app.status.is_empty(), "a notice, not an error: {}", app.notice);
         let revision = app.session.revision;
         turn(&mut app, &[[0xB0, 7, 10], [0xB0, 7, 64], [0xB0, 7, 127]]);
-        assert_eq!(app.session.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(
+            app.session.project.controllers,
+            [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]
+        );
         assert_eq!((volume(&app), app.session.revision), (1.0, revision + 1), "one command for the frame's sweep");
         announce(&mut app);
         assert_eq!(app.notice, "CC 7 (ch 1) now moves Kick volume");
@@ -558,7 +570,7 @@ mod tests {
         // The pitch wheel and other MIDI channels are controllers of their own.
         app.exec("controller.learn", json!({"target": {"type": "tempo"}}));
         turn(&mut app, &[[0xE2, 0x7F, 0x7F]]);
-        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo });
+        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo, mapping: Mapping::Default });
         assert_eq!(app.session.project.tempo, loopcraft_project::TEMPO_RANGE.1);
         turn(&mut app, &[[0xB1, 7, 127]]);
         assert_eq!(volume(&app), 0.0, "controller 7 on another MIDI channel is not the linked one");
@@ -871,15 +883,38 @@ midi.programChange {"program":21}"#;
         assert_eq!(notes.iter().map(|n| n.0).collect::<Vec<_>>(), [ROOT_KEY + 2, ROOT_KEY + 1]);
         assert!(notes[0].1 > 0.95 && notes[1].1 < SOFTEST + 0.05, "{notes:?}");
 
-        // The Remote control window lists the link and removes it.
+        // The Remote control window lists the link, shapes it and removes it.
         assert!(place(&h, "remote.0").width() > 0.0);
         // A click is whole within one frame: the harness's frames are long, and a slow press is no click.
-        let remove = place(&h, "remote.0.remove").center();
-        h.event(egui::Event::PointerMoved(remove));
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: remove, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        }
-        h.run_steps(3);
+        let click = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str| {
+            let at = place(h, id).center();
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(3);
+        };
+        click(&mut h, "remote.0.1.Tempo.mapping");
+        click(&mut h, "remote.0.1.Tempo.mapping.1");
+        assert_eq!(h.state().session.project.controllers[0].mapping, Mapping::Inverted);
+        click(&mut h, "remote.0.remove");
         assert!(h.state().session.project.controllers.is_empty());
+    }
+
+    #[test]
+    fn relearning_a_source_closes_its_mapping_picker() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("view.remoteControl", json!({}));
+        for (cc, channel) in [(7, 1), (8, 2)] {
+            rig.run("controller.link", json!({"cc": cc, "target": {"type": "channel-volume", "channel": channel}}));
+        }
+        rig.run("controller.learn", json!({"target": {"type": "tempo"}}));
+        rig.click("remote.0.7.ChannelVolume { channel: 1 }.mapping");
+        assert!(rig.has("remote.0.7.ChannelVolume { channel: 1 }.mapping.1"));
+        rig.run("controller.input", json!({"cc": 7, "value": 0.25}));
+        assert!(!rig.app().last_widgets.iter().any(|(id, _)| id.ends_with(".mapping.1")));
+        let links = &rig.app().session.project.controllers;
+        assert_eq!((links[0].cc, links[0].mapping), (8, Mapping::Default));
+        assert_eq!((links[1].cc, &links[1].target), (7, &Target::Tempo));
     }
 }
