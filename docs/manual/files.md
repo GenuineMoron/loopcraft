@@ -231,7 +231,7 @@ notes that start inside it, once, where it lies; muted clips and muted tracks gi
 | Drum Synth, Drum Machine and Drum Pads channels | MIDI channel 10, each drum on its General MIDI percussion key |
 | Notes | Notes, with velocity and length |
 | Tempo, and a tempo automation clip | The tempo map: the curve is read every 12 ticks where it bends, and changes under 0.05 BPM are left out |
-| Time signature | The project's own. Exporting the song, every signature change as well, each as a Time Signature event on its bar line |
+| Time signature | Exporting a pattern, the project's own. Exporting the song, the one it opens in (the arrangement's own opening signature where it has one, else the project's), then every signature change, each as a Time Signature event on its bar line |
 | Playlist markers | Markers (the song only). A signature change is written as a Time Signature event, not as a marker |
 | Muted notes, slide notes | Never written, and counted |
 | A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
@@ -266,7 +266,12 @@ do not hold the window. While one runs, a strip in the lower right corner of the
 | The bar and the line above it | How far the render is, what it is at (**Rendering 42%**, **Encoding MP3**, **Writing**) and how long it has taken |
 | **Cancel** | Stops the render. Nothing is written, a file that was there before is as it was, and the project is left alone |
 | **… : done** | The render has ended: the folder it wrote to, with **Show in file manager** (not in the web app). It goes away after twenty seconds, or with **Dismiss** |
+| **… : done**, with warnings | The export left out installed plugins that did not load. Each is listed in full between the heading and the folder: the channel, or the mixer track and slot, the plugin, what that did to the sound (the channel is silent, or the sound passes through the effect unchanged) and why it did not load. Only a plugin the render would have heard is listed. A long list scrolls, with the mouse wheel or from the keyboard: Tab to it, then the arrow keys, Page Up, Page Down, Home and End. The export's answer has the same list in `warnings` |
 | **… failed** | Why, until you dismiss it |
+
+When more notices are up than the workspace has room for (several exports with warnings, a small
+window, a large interface scale), the strip scrolls as a whole, with the mouse wheel over it or from
+the keyboard: Tab brings each notice into sight in turn, its heading, its warnings and its buttons.
 
 A render works on the project as it was when it started: what you change meanwhile is not in the
 file. Several can run at once (eight at most). A file appears under its name only when the whole

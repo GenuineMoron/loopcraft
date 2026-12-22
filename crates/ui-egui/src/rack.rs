@@ -1034,6 +1034,45 @@ enum RowPick {
     NewGroup,
 }
 
+/// Each port offers all MIDI channels or one of the sixteen. Keep a saved assignment
+/// reachable even after the user turns its input off in Settings.
+fn input_menu(ui: &mut Ui, i: usize, ch: &Channel, menu: &str) -> Option<RowPick> {
+    let key = format!("{menu}.input");
+    let mut picked = None;
+    Menu::submenu_row_keyed(ui, "Receive notes from", key.clone(), true, None, |ui, _| {
+        let selected = MenuItem::new("Selected channel").radio_mark(ch.input.is_none()).automation_key(format!("{key}.selected"));
+        if selected.show(ui).ran {
+            picked = Some(RowPick::Run("channel.input", json!({"channel": i, "port": ""})));
+        }
+        Divider::horizontal().show(ui);
+        let mut ports: Vec<_> = prefs::stored().midi_inputs.into_iter().collect();
+        if let Some(input) = &ch.input
+            && !ports.contains(&input.port)
+        {
+            ports.push(input.port.clone());
+        }
+        if ports.is_empty() {
+            MenuItem::new("No MIDI input is on (Settings ▸ MIDI)").automation_key(format!("{key}.none")).enabled(false).show(ui);
+        }
+        for (n, port) in ports.iter().enumerate() {
+            let port_key = format!("{key}.{n}");
+            Menu::submenu_row_keyed(ui, craft::keymap::mnemonic::literal(port), port_key.clone(), true, None, |ui, _| {
+                for midi in std::iter::once(None).chain((0..16).map(Some)) {
+                    let (item, label) = match midi {
+                        None => ("all".to_string(), "All MIDI channels".to_string()),
+                        Some(m) => (format!("ch{}", m + 1), format!("MIDI channel {}", m + 1)),
+                    };
+                    let on = ch.input.as_ref().is_some_and(|input| input.port == *port && input.channel == midi);
+                    if MenuItem::new(label).radio_mark(on).automation_key(format!("{port_key}.{item}")).show(ui).ran {
+                        picked = Some(RowPick::Run("channel.input", json!({"channel": i, "port": port, "midiChannel": midi.map(|m| m + 1)})));
+                    }
+                }
+            });
+        }
+    });
+    picked
+}
+
 /// The rows of channel `i`'s menu `menu`; the item picked.
 fn row_menu(ui: &mut Ui, view: &RackView<'_>, i: usize, ch: &Channel, menu: &str) -> Option<RowPick> {
     let project = &view.project;
@@ -1058,7 +1097,7 @@ fn row_menu(ui: &mut Ui, view: &RackView<'_>, i: usize, ch: &Channel, menu: &str
             moved = Some(RowPick::NewGroup);
         }
     });
-    picked = moved.or(picked);
+    picked = input_menu(ui, i, ch, menu).or(moved).or(picked);
     // The channels layered under this one, by index, and with the selected ones added.
     let layer: Vec<usize> = ch.settings.layer.iter().filter_map(|child| project.channels.iter().position(|c| c.id == *child)).collect();
     let layered: Vec<usize> = layer.iter().chain(&view.selected).copied().filter(|child| *child != i).collect();

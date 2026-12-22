@@ -31,6 +31,11 @@ pub(crate) fn shown(project: &Project, tempo_lane: bool) -> Vec<usize> {
     project.markers.iter().enumerate().filter(|(_, m)| !(tempo_lane && m.kind == MarkerKind::Signature)).map(|(i, _)| i).collect()
 }
 
+/// An arrangement can have its own opening signature. Only that marker stays at tick zero.
+pub(crate) fn opening_signature(project: &Project) -> Option<MarkerId> {
+    project.markers.iter().position(|m| m.tick == 0 && m.kind == MarkerKind::Signature).map(|i| MarkerId(i as u64))
+}
+
 /// Plain and sample flags share the signature lane's accent so their narrow tips stand out.
 pub(crate) fn accent(ui: &Ui) -> [u8; 3] {
     let color = egui::Color32::from(craft::theme::Srgba::from(Env::of(ui).tokens.color.accent.indicator));
@@ -55,13 +60,20 @@ pub(crate) fn color(kind: MarkerKind) -> MarkerColor {
 /// The marker lane the playlist places in its track stack: reads the time axis from the
 /// `TimelineView` env and snaps to the song grid.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks: &[usize], targets: &SnapTargets) {
+    let opening = opening_signature(project);
     let plain = accent(ui);
     let markers: Vec<craft::timeline::Marker> = marks
         .iter()
         .filter_map(|&i| {
             let marker = project.markers.get(i)?;
+            let id = MarkerId(i as u64);
             Some(craft::timeline::Marker {
-                id: MarkerId(i as u64),
+                id,
+                comment: if Some(id) == opening {
+                    "Opening time signature: click to jump, double-click to select its section, right-click to edit".to_owned()
+                } else {
+                    String::new()
+                },
                 start: grid::tick(marker.tick as f32),
                 name: marker.name.clone(),
                 color: color(marker.kind),
@@ -72,6 +84,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks
         .collect();
     let out = MarkerStrip::new("Markers", &markers)
         .gestures(MarkerGestures::Point)
+        .fixed(opening.as_slice())
         .tab_stops()
         .enter_seeks()
         .marker_keys("playlist")
@@ -179,6 +192,26 @@ fn menu(app: &mut LoopcraftApp, ui: &mut Ui, opener: &egui::Response, project: &
 mod tests {
     use super::*;
     use crate::rig::Rig;
+
+    #[test]
+    fn only_the_opening_signature_is_anchored_in_the_marker_lane() {
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("playlist.tempoLane", json!({"open": false}));
+        rig.run("playlist.timeSignature", json!({"start": 0, "end": 1152, "name": "3/4"}));
+        rig.run("playlist.addClip", json!({"track": 0, "start": 0, "len": 3072}));
+        rig.run("transport.mode", json!({"mode": "song"}));
+        rig.run("transport.seek", json!({"tick": 384}));
+        let first = rig.rect("playlist.marker.0").center();
+        rig.click_at(first, json!({}));
+        assert_eq!(rig.app().transport.tick, 0.0, "a click still seeks to the opening");
+        let bar = egui::vec2(288.0 * rig.app().playlist.px_per_tick(), 0.0);
+        rig.drag(first, first + bar);
+        assert_eq!(rig.app().session.project.markers[0].tick, 0);
+        assert!(rig.app().status.is_empty(), "a fixed flag must not ask the engine to move it: {}", rig.app().status);
+        let next = rig.rect("playlist.marker.1").center();
+        rig.drag(next, next + bar);
+        assert_eq!(rig.app().session.project.markers[1].tick, 1152 + 288);
+    }
 
     #[test]
     fn a_focused_marker_selects_its_section_from_the_keyboard() {

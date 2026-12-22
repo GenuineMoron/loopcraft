@@ -269,6 +269,9 @@ impl Chords<'_> {
                 // A raised tone can land on one the voicing already has (power, open): play it once.
                 steps.dedup();
             }
+            // A tone turned over onto one the voicing already holds (a power chord's root onto
+            // its octave) is not struck twice.
+            steps.dedup();
             steps
         };
         Ok(Chords {
@@ -291,14 +294,24 @@ impl Chords<'_> {
     }
 }
 
+/// `notes` with each key struck once at each start: a tone folded back onto the keyboard can
+/// land on a key the chord already holds.
+fn struck_once(mut notes: Vec<Note>) -> Vec<Note> {
+    let mut struck = BTreeSet::new();
+    notes.retain(|note| struck.insert((note.start, note.key)));
+    notes
+}
+
 /// The block chords of `h`, one after the other, in a project whose bars are `bar` ticks.
 pub fn chords(h: &Harmony, bar: Tick) -> Result<Vec<Note>> {
     let c = Chords::of(h, bar, None)?;
     let note = |start: Tick, step: &i32| Note { start, len: c.len, key: c.key(*step), vel: c.velocity, ..Note::default() };
-    Ok((0u32..)
-        .zip(&c.chords)
-        .flat_map(|(n, chord)| chord.iter().map(move |step| note(n.saturating_mul(c.len).min(loopcraft_project::MAX_TICK), step)))
-        .collect())
+    Ok(struck_once(
+        (0u32..)
+            .zip(&c.chords)
+            .flat_map(|(n, chord)| chord.iter().map(move |step| note(n.saturating_mul(c.len).min(loopcraft_project::MAX_TICK), step)))
+            .collect(),
+    ))
 }
 
 /// The riff `p` describes, in a project whose bars are `bar` ticks: its chords, arpeggiated,
@@ -358,7 +371,7 @@ pub fn riff(p: &RiffParams, bar: Tick) -> Result<Vec<Note>> {
         let vel = (c.velocity + accent + levels.signed() as f32 * humanize * 0.5).clamp(0.05, 1.0);
         Note { start, len, key: c.key(tone), vel, ..Note::default() }
     };
-    Ok(made.into_iter().map(note).collect())
+    Ok(struck_once(made.into_iter().map(note).collect()))
 }
 
 /// The settings a generator command was given, over the defaults.
@@ -655,6 +668,38 @@ mod tests {
         assert_eq!(degrees(&"1 ".repeat(500)).unwrap().len(), MAX_CHORDS);
         for (name, written) in PROGRESSIONS {
             assert!(degrees(written).is_some_and(|d| !d.is_empty()), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_inverted_chord_never_plays_a_key_twice_at_once() {
+        for (scale, _) in SCALES {
+            for (voicing, _) in VOICINGS {
+                for inversion in 0..=3 {
+                    let harmony = Harmony { scale: scale.to_string(), voicing: voicing.to_string(), inversion, ..Harmony::default() };
+                    let block = chords(&harmony, BAR).unwrap();
+                    let off = riff(&RiffParams { harmony: harmony.clone(), arp: "off".into(), ..RiffParams::default() }, BAR).unwrap();
+                    for made in [block, off] {
+                        let mut struck: Vec<(Tick, u8)> = made.iter().map(|n| (n.start, n.key)).collect();
+                        struck.sort_unstable();
+                        let all = struck.len();
+                        struck.dedup();
+                        assert_eq!(struck.len(), all, "{scale} {voicing} inversion {inversion}: {:?}", keys(&made));
+                    }
+                }
+            }
+        }
+        // A power chord turned over keeps its two tones: the fifth under the octave.
+        let power = Harmony { progression: "1".into(), voicing: "power".into(), inversion: 1, ..Harmony::default() };
+        assert_eq!(keys(&chords(&power, BAR).unwrap()), [67, 72]);
+        // Folded back onto the keyboard, a tone can land on a key the chord already holds:
+        // B major, VI, power, third inversion, octave 7 makes 116, 123 and 128, and 128 folds to 116.
+        let high = Harmony { root: 11, progression: "6".into(), voicing: "power".into(), inversion: 3, octave: 7, ..Harmony::default() };
+        let off = riff(&RiffParams { harmony: high.clone(), arp: "off".into(), ..RiffParams::default() }, BAR).unwrap();
+        for made in [chords(&high, BAR).unwrap(), off] {
+            let mut at_start: Vec<u8> = made.iter().filter(|n| n.start == 0).map(|n| n.key).collect();
+            at_start.sort_unstable();
+            assert_eq!(at_start, [116, 123]);
         }
     }
 

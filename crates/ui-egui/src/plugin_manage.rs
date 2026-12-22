@@ -86,20 +86,22 @@ fn list<'a>(label: &'static str, name_header: &'static str, name_tip: &'static s
 }
 
 /// A row with its star and lamp cells, keyed `<line.key>.favorite` and `<line.key>.shown`.
-fn row<'a>(line: &Line, icx: &craft::ui::contract::ItemCx<'_, '_, usize>) -> ListRow<'a> {
+fn row<'a>(line: &Line, owner: &str, icx: &craft::ui::contract::ItemCx<'_, '_, usize>) -> ListRow<'a> {
     let star = ToggleFace::icons(IconId::new("star_filled"), IconId::new("star"));
     ListRow::new(line.name.clone())
         .cells(icx.cells())
         .state(icx.row.clone())
         .detail(line.detail.clone())
         .toggle(
-            ToggleCell::new(FAVORITE, star, ToggleState::of(line.favorite), "List this plugin first")
+            ToggleCell::new(FAVORITE, star, ToggleState::of(line.favorite), format!("{owner}, list first"))
+                .tooltip("List this plugin first")
                 .key(format!("{}.favorite", line.key))
                 .always_visible()
                 .on_tone(Tone::Accent),
         )
         .toggle(
-            ToggleCell::new(SHOWN, ToggleFace::Lamp, ToggleState::of(line.shown), "Offer this plugin in the pickers, the browser and the menus")
+            ToggleCell::new(SHOWN, ToggleFace::Lamp, ToggleState::of(line.shown), format!("{owner}, offer in pickers"))
+                .tooltip("Offer this plugin in the pickers, the browser and the menus")
                 .key(format!("{}.shown", line.key)),
         )
 }
@@ -141,13 +143,19 @@ fn built_ins(app: &mut LoopcraftApp, ui: &mut Ui) {
         list("Built-in plugins", "Built-in (★ listed first)", "LoopCraft's own instruments and effects", "On offer in the pickers, the browser and the menus")
             .tooltip("Offer this plugin in the pickers, the browser and the menus, and star the ones listed first")
             .automation_key("plugins.list")
-            .show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
+            .show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], "{row}", icx));
     toggles(app, &out.events, |n| PluginKind::ALL.get(n).map(|kind| ("kind", json!(kind.id()))));
 }
 
 /// The plugins installed on the computer, each offered or not and a favourite or not.
 fn installed(app: &mut LoopcraftApp, ui: &mut Ui) {
     let found = hosting::installed_plugins();
+    // A name and format usually identify a plugin. Count once across the entire list,
+    // including rows scrolled out of sight, so matching ones can also give their file and id.
+    let mut counts = std::collections::HashMap::new();
+    for f in &found {
+        *counts.entry((f.name.as_str(), f.format)).or_insert(0usize) += 1;
+    }
     let options = prefs::stored().workspace;
     let lines = Lines(
         found
@@ -169,7 +177,16 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui) {
         .empty("No installed plugins were found yet.")
         .tooltip("Offer this plugin in the plugin picker, and star the ones listed first")
         .automation_key("plugins.installed")
-        .show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
+        .show_items(ui, &lines, &mut |key, icx| {
+            let f = &found[*key];
+            let format = f.format.label();
+            let owner = if counts.get(&(f.name.as_str(), f.format)).is_some_and(|n| *n > 1) {
+                format!("{{row}}, {format}, {}, {}", f.path, f.id)
+            } else {
+                format!("{{row}}, {format}")
+            };
+            row(&lines.0[*key], &owner, icx)
+        });
     toggles(app, &out.events, |n| (n < found.len()).then(|| ("installed", json!(n))));
 }
 
@@ -190,9 +207,9 @@ fn folders(app: &mut LoopcraftApp, ui: &mut Ui) {
             let folder = folders.get(*n).cloned().unwrap_or_default();
             let remove = TrailingFace::Icon(IconSpec::svg(crate::glyphs::Icon::Delete.id()));
             ListRow::new(folder.clone())
-                .tooltip(folder)
+                .tooltip(folder.clone())
                 .automation_key(format!("plugins.folder.{n}"))
-                .trailing_part(REMOVE, remove, "Stop looking in this folder")
+                .trailing_part(REMOVE, remove, format!("{folder}, stop looking in this folder"))
                 .trailing_key(format!("plugins.folder.{n}.remove"))
         });
     for event in out.events {
@@ -259,6 +276,52 @@ mod tests {
         let rescan = rig.rect("plugins.rescan");
         assert!(window.contains_rect(rescan) && list.right() <= rescan.left(), "{window:?} {list:?} {rescan:?}");
     }
+    fn check_plugin_controls(rig: &crate::rig::Rig, key: &str, owner: &str, favorite: bool) {
+        use craft::behavior::Mixed;
+        use craft::ui::contract::Role;
+
+        let tree = rig.tree();
+        for (part, action, on) in [("shown", "offer in pickers", true), ("favorite", "list first", favorite)] {
+            let name = format!("{owner}, {action}");
+            let nodes = tree.find_key(&format!("{key}.{part}"));
+            let node = nodes.into_iter().find(|node| tree.role_of(*node) == Some(Role::SWITCH)).unwrap_or_else(|| panic!("missing switch for {name}"));
+            assert_eq!(tree.name_of(node), Some(name.as_str()));
+            assert_eq!(tree.toggled_of(node), Some(Mixed::Same(on)), "{name}");
+        }
+    }
+
+    /// Every row's light and star look alike, as does every folder's ×. A screen reader
+    /// names each by its plugin or folder.
+    #[test]
+    fn manage_plugins_names_each_control_by_its_plugin_or_folder() {
+        use craft::ui::contract::Role;
+        crate::pickers::tests::installed();
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("options.set", json!({"plugin_folders": ["c:/my plugins"]}));
+        rig.run("options.plugins", json!({"installed": 0, "favorite": true}));
+        rig.run("options.plugins", json!({"open": true}));
+        rig.frames(4);
+        check_plugin_controls(&rig, "plugins.sampler", PluginKind::Sampler.label(), false);
+        check_plugin_controls(&rig, "plugins.installed.0", "Keys, CLAP", true);
+        let tree = rig.tree();
+        assert!(
+            tree.find_key("plugins.folder.0.remove")
+                .into_iter()
+                .any(|node| { tree.role_of(node) == Some(Role::BUTTON) && tree.name_of(node) == Some("c:/my plugins, stop looking in this folder") })
+        );
+    }
+
+    #[test]
+    fn installed_controls_distinguish_plugins_with_the_same_name() {
+        crate::pickers::tests::installed();
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("options.plugins", json!({"open": true}));
+        rig.frames(4);
+        check_plugin_controls(&rig, "plugins.installed.5", "Echo, VST3", false);
+        check_plugin_controls(&rig, "plugins.installed.6", "Echo, CLAP, echo.clap, one", false);
+        check_plugin_controls(&rig, "plugins.installed.7", "Echo, CLAP, echo.clap, two", false);
+    }
+
     #[test]
     fn every_plugin_folder_is_listed_with_its_remove_button() {
         let dir = crate::rig::sandbox("plugin-folders");

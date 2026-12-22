@@ -728,6 +728,45 @@ fn journey_5_recording_from_the_typing_keyboard() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn rack_input_channel_sixteen_is_reachable_at_double_scale() {
+    let dir = sandbox("rack-input-scroll");
+    for keyboard in [false, true] {
+        let mut session = Session::default();
+        session.view.browser = false;
+        crate::rig::tiled(&mut session);
+        let count = if keyboard { 16 } else { 1 };
+        let ports: Vec<_> = (1..=count).map(|n| format!("Keys {n:02}")).collect();
+        session.execute("options.set", &json!({"midi_inputs": ports})).unwrap();
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(512.0, 300.0), 2.0, |app| app);
+        let port = format!("rack.0.menu.input.{}", count - 1);
+        let last = format!("{port}.ch16");
+        if keyboard {
+            rig.send("ui.focus", json!({"id":"rack.0.name"}));
+            chord(&mut rig, "shift", "F10");
+            let letter = letter_of(&rig, "rack.0.menu.input");
+            rig.key(&letter);
+            for (key, expected) in [("End", port.as_str()), ("ArrowUp", "rack.0.menu.input.14"), ("ArrowDown", port.as_str())] {
+                rig.key(key);
+                assert_eq!(on(&rig), expected);
+                assert!(!out_of_sight(&rig, expected) && rig.h.ctx.content_rect().contains_rect(rig.rect(expected)), "{key} focused a clipped port");
+            }
+            rig.key("ArrowRight");
+            rig.key("End");
+            assert_eq!(on(&rig), last);
+            assert!(rig.h.ctx.content_rect().contains_rect(rig.rect(&last)));
+            rig.key("Enter");
+        } else {
+            rig.click_at(rig.rect("rack.0.name").center(), json!({"button": "secondary"}));
+            rig.click("rack.0.menu.input");
+            rig.click(&port);
+            rig.click(&last);
+        }
+        assert_eq!(rig.app().session.project.input_channels(ports.last().unwrap(), 15), [0]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The key of the control the keyboard is on; empty when it is on none.
 pub(super) fn on(rig: &Rig) -> String {
     rig.focused().unwrap_or_default()

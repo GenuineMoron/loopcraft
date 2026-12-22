@@ -2,9 +2,10 @@
 //! (the project's, and under a tempo automation clip that clip's curve) with the tempo and the
 //! signature at the playhead beside it, and every change of time signature as a flag. Drag a flag
 //! to move the change by bars, double-click it to type another signature, right-click it to
-//! delete it; right-click the lane to add a signature or a tempo change there, or to open the
-//! tempo curve in the automation editor. Everything it does is a command (`marker.signature`,
-//! `marker.set`, `marker.remove`, `playlist.tempoChange`, `playlist.editTempo`).
+//! delete it; right-click the lane to add a signature or a tempo change there, to put the time
+//! selection in a signature, or to open the tempo curve in the automation editor. Everything it
+//! does is a command (`marker.signature`, `playlist.timeSignature`, `marker.set`, `marker.remove`,
+//! `playlist.tempoChange`, `playlist.editTempo`).
 
 use craft::behavior::EditEvent;
 use craft::timeline::ui::{ClipLane, MarkerEdit, MarkerGestures, MarkerRow, MarkerStrip, time_axis};
@@ -81,6 +82,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
             let s = bars.at(at);
             app.ask("Time signature", &format!("{}/{}", s.beats, s.unit), "marker.signature", json!({"tick": at}));
         }
+        // The song after the time selection keeps its signature.
+        let time = app.session.view.arrange.time;
+        if MenuItem::new("Set signature of selection…").enabled(time.is_some()).automation_key("playlist.tempo.menu.selection").show(ui).ran
+            && let Some((start, end)) = time
+        {
+            let s = bars.at(start);
+            app.ask("Time signature", &format!("{}/{}", s.beats, s.unit), "playlist.timeSignature", json!({"start": start, "end": end}));
+        }
         if MenuItem::new("Add tempo change here").automation_key("playlist.tempo.menu.tempo").show(ui).ran {
             // On the beat it was opened in.
             let s = bars.at(at);
@@ -93,8 +102,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     });
 }
 
-/// The signature flags over the lane at `lane`: the project's own at the start, which only a
-/// double click or its menu changes, then one per signature marker, dragged by bars.
+/// The arrangement's opening flag replaces the project flag at tick zero. Later changes move by bars.
 fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars, lane: egui::Rect) {
     // The lane's flags are in the accent, as the line of the tempo they stand on.
     let accent = markerlane::accent(ui);
@@ -106,16 +114,17 @@ fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars, la
         custom: Some(accent),
         ..craft::timeline::Marker::default()
     };
-    let own = flag(OWN, 0, format!("{}/{}", bars.base.beats, bars.base.unit));
+    let opening = markerlane::opening_signature(project);
+    let own = opening.is_none().then(|| flag(OWN, 0, format!("{}/{}", bars.base.beats, bars.base.unit)));
     let changes = project.markers.iter().enumerate().filter(|(_, m)| m.kind == MarkerKind::Signature);
-    let shown: Vec<craft::timeline::Marker> = std::iter::once(own).chain(changes.map(|(i, m)| flag(MarkerId(i as u64), m.tick, m.name.clone()))).collect();
+    let shown: Vec<craft::timeline::Marker> = own.into_iter().chain(changes.map(|(i, m)| flag(MarkerId(i as u64), m.tick, m.name.clone()))).collect();
     // A change moves in bars of the preceding meter. Give moved_to the raw position,
     // since snapping to the current song grid first can put it a bar away.
     let out = MarkerStrip::new("Time signatures", &shown)
         .gestures(MarkerGestures::Point)
         .row(MarkerRow::OverLane)
         .marker_keys(FLAGS)
-        .fixed(&[OWN])
+        .fixed(&[opening.unwrap_or(OWN)])
         .tooltip(FLAG_HINT)
         .show_at(ui, lane);
     let name_of = |id: MarkerId| shown.iter().find(|m| m.id == id).map(|m| m.name.clone());
@@ -126,7 +135,7 @@ fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars, la
                     change(app, *id, &name);
                 }
             }
-            // The first flag is the project's meter, not a removable marker.
+            // Only the project flag has no backing marker to remove.
             MarkerEdit::Delete(id) if *id != OWN => {
                 app.exec("marker.remove", json!({"marker": id.0}));
                 return;
@@ -182,6 +191,8 @@ mod tests {
     use serde_json::json;
 
     use crate::rig::Rig;
+    use crate::tests_journeys::listen;
+    use crate::tests_journeys2::{click, position};
 
     #[test]
     fn the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes() {
@@ -248,5 +259,73 @@ mod tests {
         rig.run("marker.signature", json!({"bar": 3, "name": "5/4"}));
         rig.click("playlist.tempoLane");
         assert!(!rig.has("playlist.tempo") && rig.has("playlist.marker.0"));
+    }
+
+    #[test]
+    fn the_arrangement_opening_flag_replaces_the_project_flag_and_only_edits_its_own_signature() {
+        let mut rig = Rig::with(Session::default(), 0.25);
+        rig.run("playlist.tempoLane", json!({"open": true}));
+        rig.run("playlist.timeSignature", json!({"start": 0, "end": 1152, "name": "3/4"}));
+        let own = format!("playlist.tempo.signature.marker.{}", super::OWN.0);
+        assert!(!rig.has(&own));
+        let flag = rig.rect("playlist.tempo.signature.marker.0").center();
+        rig.drag(flag, flag + egui::vec2(288.0 * rig.app().playlist.px_per_tick(), 0.0));
+        assert_eq!(rig.app().session.project.markers[0].tick, 0);
+        assert!(rig.app().status.is_empty(), "{}", rig.app().status);
+        rig.click_at(flag, json!({"double": true}));
+        assert_eq!(rig.value("prompt.text").as_deref(), Some("3/4"));
+        rig.text("2/4");
+        rig.key("Enter");
+        let bars = rig.app().session.project.bars();
+        assert_eq!((bars.at(0).beats, bars.base.beats), (2, 4));
+        rig.pick(rig.rect("playlist.tempo.signature.marker.0").center(), "playlist.tempo.signature.menu", "delete");
+        assert!(rig.has(&own), "removing the opening marker restores the project flag");
+    }
+
+    #[test]
+    fn the_lane_puts_the_time_selection_in_a_signature() {
+        crate::rig::scratch_data();
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.view.arrange.tempo_lane = true;
+        session.execute("playlist.addClip", &json!({"start": 0, "len": 3072})).unwrap();
+        session.execute("marker.signature", &json!({"tick": 768, "numerator": 3})).unwrap();
+        session.execute("transport.mode", &json!({"mode": "song"})).unwrap();
+        let mut rig = Rig::with(session, 0.25);
+        let at = rig.rect("playlist.tempo").center();
+        rig.run("playlist.selectTime", json!({"start": 1056, "end": 2208}));
+        rig.pick(at, "playlist.tempo.menu", "selection");
+        assert_eq!(rig.value("prompt.text").as_deref(), Some("3/4"));
+        rig.text("4/4");
+        rig.key("Enter");
+        let markers = &rig.app().session.project.markers;
+        let signatures: Vec<_> = markers.iter().map(|m| (m.tick, m.name.as_str())).collect();
+        assert_eq!(signatures, [(768, "3/4"), (1056, "4/4"), (2208, "3/4")]);
+
+        // The ruler counts three bars of 4/4 from 1056, then bars of 3/4 again from 2208.
+        let (lane, ruler, ppt) = (rig.rect("playlist.tempo"), rig.rect("playlist.ruler").center().y, rig.app().playlist.px_per_tick());
+        let on = |tick: u32| egui::pos2(lane.left() + tick as f32 * ppt + 1.0, ruler);
+        assert!(on(2496).x < lane.right(), "the ruler shows tick 2496: {ppt} points a tick in {lane:?}");
+        for (tick, reads) in [(1056, "4:01:00"), (1440, "5:01:00"), (1824, "6:01:00"), (2208, "7:01:00"), (2496, "8:01:00")] {
+            rig.click_at(on(tick), json!({}));
+            assert_eq!((rig.app().transport.tick, position(&rig).as_str()), (f64::from(tick), reads));
+        }
+        rig.click_at(on(2400), json!({}));
+        assert!(position(&rig).starts_with("7:") && position(&rig) != "7:01:00", "2400 is a beat of bar 7: {}", position(&rig));
+
+        // The metronome is high on those bar lines and low on the beat at 2400.
+        rig.click_at(on(0), json!({}));
+        rig.run("options.set", json!({"metronome": true}));
+        rig.click("transport.play");
+        let song = rig.app().session.project.clone();
+        let secs = |tick: u32| loopcraft_audio::song_secs(&song, f64::from(tick));
+        let heard = listen(&mut rig, secs(2600));
+        rig.click("transport.stop");
+        for bar in [768, 1056, 1440, 1824, 2208, 2496] {
+            assert!(click(&heard, secs(bar)).is_some_and(|hz| hz > 1400.0), "a high click on the bar line at {bar}: {:?}", click(&heard, secs(bar)));
+        }
+        for beat in [1344, 2400] {
+            assert!(click(&heard, secs(beat)).is_some_and(|hz| (600.0..1100.0).contains(&hz)), "a low click at {beat}: {:?}", click(&heard, secs(beat)));
+        }
     }
 }

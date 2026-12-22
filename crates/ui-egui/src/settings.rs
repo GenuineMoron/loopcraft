@@ -13,26 +13,22 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
-use craft::behavior::{Axis, ColumnWidth, DragModifier, DragModifiers, EditEvent, MotionMode, NavMove};
+use craft::behavior::{Axis, ColumnWidth, DragModifier, DragModifiers, EditEvent, MotionMode};
 use craft::keymap::{CommandRef, Trigger};
 use craft::menu::shortcuts::{BindingEdit, DialogState, Options, ShortcutsPage};
 use craft::theme::Contrast;
 use craft::theme::variant::Tone;
 use craft::theme_store::ui::{ThemeChip, ThemeChipLook};
 use craft::ui::buttons::{Button, ToggleButton};
-use craft::ui::choice::{GroupStyle, RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook};
+use craft::ui::choice::{RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook};
 use craft::ui::contract::overlay::OverlayFit;
-use craft::ui::contract::{
-    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, LabelScheme, LeastHeight, LeastWidth, Pad, Politeness, Props as _,
-    Role, Scroll, Show as _, ShowContainer as _, Sizing,
-};
+use craft::ui::contract::{Bind, Entry, Gap, LabelScheme, LeastHeight, LeastWidth, Pad, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, Label, RootEnv, system_text_scale};
-use craft::ui::runtime::focus::KeyUse;
 use craft::ui::style::{StyleCx, SurfaceKind};
 use craft::ui::text::{NumberFace, NumberField, SelectableText};
 use egui::{Pos2, Ui};
@@ -162,6 +158,7 @@ impl State {
     /// The MIDI output port the saved preferences name opens from the first frame.
     pub fn attach_midi_output(&mut self, host: Box<dyn MidiOutputHost>) {
         self.midi_out = Some(host);
+        self.midi_out_applied = None;
         self.seen = None;
     }
 
@@ -221,6 +218,23 @@ impl State {
     }
 }
 
+/// Opens the requested port once per selection or rescan and remembers whether it was available.
+pub(crate) fn apply_midi_output(app: &mut LoopcraftApp, port: &str) {
+    if app.settings.midi_out_applied.as_deref() == Some(port) {
+        return;
+    }
+    let Some(midi) = app.settings.midi_out.as_mut() else { return };
+    app.controllers.release_output_notes(midi.as_mut());
+    app.session.controllers.available_output = match midi.open(port) {
+        Ok(()) => midi.ports().into_iter().find(|name| !port.is_empty() && name == port),
+        Err(e) => {
+            app.status = format!("MIDI output: {e}");
+            None
+        }
+    };
+    app.settings.midi_out_applied = Some(port.to_owned());
+}
+
 /// Tone expiry, then once per prefs revision the autosave interval, the MIDI in and out opening
 /// and the audio apply.
 pub(crate) fn follow(app: &mut LoopcraftApp) {
@@ -277,14 +291,7 @@ pub(crate) fn follow(app: &mut LoopcraftApp) {
             app.status = format!("MIDI input: {e}");
         }
     }
-    if app.settings.midi_out_applied.as_ref() != Some(&prefs.midi_output_port)
-        && let Some(midi) = app.settings.midi_out.as_mut()
-    {
-        if let Err(e) = midi.open(&prefs.midi_output_port) {
-            app.status = format!("MIDI output: {e}");
-        }
-        app.settings.midi_out_applied = Some(prefs.midi_output_port.clone());
-    }
+    apply_midi_output(app, &prefs.midi_output_port);
     let audio = json!([prefs.output_device, prefs.input_device, prefs.buffer_size, prefs.sample_rate]);
     if app.settings.applied.as_ref() == Some(&audio) {
         return;
@@ -973,7 +980,7 @@ fn input_meter(ui: &mut Ui, db: f32, clipped: &mut bool) {
 }
 
 /// The MIDI input ports, each with its on/off light. A port that is switched on but not connected
-/// stays listed, so that it can be switched off. Below them, the output port that notes and clock
+/// stays listed, so that it can be switched off. Below them, the program, rack preview and output port that notes and clock
 /// are sent to (Options ▸ Enable MIDI output and Enable MIDI master sync).
 fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     let enabled: BTreeSet<&str> = current["midi_inputs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -1080,20 +1087,21 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
             }
         });
     });
-    if let Some(port) = app
+    let shaping = app
         .settings
         .velocity_port
         .clone()
-        .filter(|port| ports.iter().any(|(n, _)| *n == port) && prefs::velocity_of(port).curve == prefs::VelocityCurve::Custom)
-    {
+        .filter(|port| ports.iter().any(|(n, _)| *n == port) && prefs::velocity_of(port).curve == prefs::VelocityCurve::Custom);
+    if let Some(port) = shaping.as_deref() {
         // Keep the graph in its own column. When the first point adds controls, the port list
         // above must not shrink and move the graph under the pointer.
         const EDITOR: [ColumnWidth; 2] = [ColumnWidth::Fixed(CURVE_H), ColumnWidth::fill(1.0)];
         FieldGroup::new(format!("Velocity curve of {port}")).automation_key("settings.midi.curve.group").show(ui, |ui, _| {
-            Grid::new(&EDITOR).fill_width().show(ui, |ui, _| velocity_curve(app, ui, &port));
+            Grid::new(&EDITOR).fill_width().show(ui, |ui, _| velocity_curve(app, ui, port));
         });
     }
-    heard(&app.settings, ui);
+    heard(&app.settings, ui, shaping.is_some());
+    program_change(app, ui);
     let channels: Vec<(String, Value)> = std::iter::once(("off".into(), json!(0))).chain((1..=16).map(|c| (format!("ch {c}"), json!(c)))).collect();
     choice_row(
         app,
@@ -1123,57 +1131,38 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     }
 }
 
+/// The MIDI output patch. Show the channel and program as one-based numbers.
+/// The bank bytes start at zero, with one step below zero to omit a bank message.
+fn program_change(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let c = app.session.controllers.program;
+    let byte = |value: Option<u8>| value.map_or(-1.0, f64::from);
+    let fields = [
+        ("channel", f64::from(c.channel), 0.0, 15.0, "Ch", 1.0, "The MIDI channel the program change goes out on"),
+        ("msb", byte(c.msb), -1.0, 127.0, "Bank MSB", 0.0, "Bank select MSB (controller 0), sent before the program; off sends none"),
+        ("lsb", byte(c.lsb), -1.0, 127.0, "Bank LSB", 0.0, "Bank select LSB (controller 32), sent before the program; off sends none"),
+        ("program", f64::from(c.program), 0.0, 127.0, "Program", 1.0, "The program (sound) the MIDI output port's instrument switches to"),
+    ];
+    const PART: ColumnWidth = ColumnWidth::fill(1.0);
+    const PATCH: [ColumnWidth; 5] = [ColumnWidth::Content, PART, PART, PART, PART];
+    Grid::new(&PATCH).fill_width().gap(Gap::Tight).cells(CellAlign::Center).show(ui, |ui, _| {
+        Text::new("Program change").shade(Shade::Muted).show(ui);
+        for (key, value, min, max, name, offset, hint) in fields {
+            let id = format!("settings.midi.{key}");
+            // Match the readout's commit rounding, including a fine drag from off to bank zero.
+            let show = |v: f64| if v.round() < 0.0 { format!("{name} off") } else { format!("{name} {:.0}", v.round() + offset) };
+            if let Some(value) = readout(&mut app.settings.number_preview, ui, &id, name, value, (1.0, min, max), &show, hint) {
+                let mut patch = json!(app.session.controllers.program);
+                patch[key] = if value < 0.0 { Value::Null } else { json!(value as u8) };
+                app.exec("midi.programChange", patch);
+            }
+        }
+    });
+}
+
 /// How many messages the MIDI monitor keeps.
 const HEARD: usize = 64;
 
-/// The incoming messages form one read-only live log. Its value exposes the full history
-/// to the control channel even when only a few of the rows fit.
-#[derive(craft::ui::contract::Component)]
-#[component(container, unregistered)]
-struct MidiHistory {
-    #[common]
-    common: Common,
-    #[container]
-    props: ContainerProps,
-    history: String,
-    view: egui::Rect,
-    line: f32,
-}
-
-impl Component for MidiHistory {
-    const ROLE: Role = Role::Node(egui::accesskit::Role::Log);
-    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_moves();
-    type Style = GroupStyle;
-    type Output = egui::Response;
-
-    fn style(_: &StyleCx<'_>, _: MidiHistoryStyleKey) -> GroupStyle {
-        GroupStyle::default()
-    }
-
-    fn sense(&self) -> craft::behavior::Sense {
-        craft::behavior::Sense::FOCUS
-    }
-
-    fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        // The enclosing scroll area handles Home, End and page moves. Arrows move by a single row.
-        while let Some((key, _)) = cx.intents().take_move_where(|key, _| matches!(key, NavMove::Up | NavMove::Down)) {
-            let dy = if key == NavMove::Up { -self.line } else { self.line };
-            cx.reveal(self.view.translate(egui::vec2(0.0, dy)));
-        }
-    }
-
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        access.bounds(self.view).live(Politeness::Polite).value(self.history.clone());
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
-        cx.response.clone()
-    }
-}
-
-impl Container for MidiHistory {}
-
-fn heard(settings: &State, ui: &mut Ui) {
+fn heard(settings: &State, ui: &mut Ui, shaping: bool) {
     const KEY: &str = "settings.midi.monitor";
     let messages: Vec<_> = settings
         .heard
@@ -1189,29 +1178,26 @@ fn heard(settings: &State, ui: &mut Ui) {
     Text::new("Incoming MIDI: what arrives, newest last, whether or not it plays").shade(Shade::Muted).show(ui);
     // Bound the scrolling region so a burst of input cannot grow the settings window.
     let line = Env::of(ui).tokens.size.control.sm;
-    Stack::new().fill_width().room_height(4.0 * line).scroll(Scroll::vertical().anchored_end()).show(ui, |ui, _| {
-        MidiHistory {
-            common: Common::new(),
-            props: ContainerProps::new().sizing(Sizing::FillWidth).body_gap(Gap::Tight),
-            view: ui.clip_rect(),
-            line,
-            history: messages.join("\n"),
-        }
-        .label("Incoming MIDI")
-        .automation_key(KEY)
-        .tooltip("Incoming MIDI history: the arrow keys, Page Up, Page Down, Home and End scroll it")
-        .read_only(true)
-        .show(ui, |ui, _| {
-            if messages.is_empty() {
-                Text::new("Play a key or move a control on a port that is switched on").show(ui);
-            }
-            // Stable identities let a screen reader announce only the new message when the oldest expires.
-            let first = settings.heard_count.saturating_sub(settings.heard.len() as u64);
-            for (offset, text) in messages.iter().enumerate() {
-                let number = first.saturating_add(offset as u64);
-                Text::new(text.clone()).id(egui::Id::unique((KEY, number))).sizing(Sizing::FillWidth).show(ui);
-            }
-        });
+    // With the point editor open, leave room for the port selector and keep the latest message
+    // visible. Earlier events stay in the same scrollable, keyboard-accessible log.
+    let height = if shaping { line } else { 4.0 * line };
+    Stack::new().fill_width().room_height(height).scroll(Scroll::vertical().anchored_end()).show(ui, |ui, _| {
+        crate::widgets::History::new(ui, messages.join("\n"), line)
+            .label("Incoming MIDI")
+            .automation_key(KEY)
+            .tooltip("Incoming MIDI history: the arrow keys, Page Up, Page Down, Home and End scroll it")
+            .read_only(true)
+            .show(ui, |ui, _| {
+                if messages.is_empty() {
+                    Text::new("Play a key or move a control on a port that is switched on").show(ui);
+                }
+                // Stable identities let a screen reader announce only the new message when the oldest expires.
+                let first = settings.heard_count.saturating_sub(settings.heard.len() as u64);
+                for (offset, text) in messages.iter().enumerate() {
+                    let number = first.saturating_add(offset as u64);
+                    Text::new(text.clone()).id(egui::Id::unique((KEY, number))).sizing(Sizing::FillWidth).show(ui);
+                }
+            });
     });
 }
 
@@ -2745,10 +2731,10 @@ mod tests {
         assert_eq!((voices(&app), app.held.len(), notes(&app).len()), (1, 1, 0), "still sounding");
         // A key struck again under the pedal ends the note it held and starts over; the typing keyboard is held too.
         app.transport.tick = 48.0;
-        play(&mut app, "Keys", [0x90, 60, 127]);
+        play(&mut app, "Pads", [0x90, 60, 127]);
         app.play(62, true, None);
         app.play(62, false, None);
-        play(&mut app, "Keys", [0x80, 60, 0]);
+        play(&mut app, "Pads", [0x80, 60, 0]);
         assert_eq!(notes(&app), [(60, 0, 48, 1.0)], "fixed at full, as Pads has it, though struck softly");
         assert_eq!(app.held.len(), 2);
         app.transport.tick = 96.0;
@@ -2756,7 +2742,11 @@ mod tests {
         assert!(app.held.is_empty() && app.sustained.is_empty());
         let mut written = notes(&app);
         written.sort_by_key(|n| n.0);
-        assert_eq!(written, [(60, 0, 48, 1.0), (60, 48, 48, 1.0), (62, 48, 48, 0.78)], "Keys plays as struck; the typing keyboard leaves it to the engine");
+        assert_eq!(
+            written,
+            [(60, 0, 48, 1.0), (60, 48, 48, 1.0), (62, 48, 48, 0.78)],
+            "Pads plays at full velocity; the typing keyboard leaves it to the engine"
+        );
         app.recording = false;
 
         // The wheel bends the selected channel and lets it go when another is selected; pressure goes to it too.
@@ -2769,6 +2759,105 @@ mod tests {
         app.midi_input();
         assert_eq!((app.bent, last(&app)), (None, ("channel.bend".to_string(), json!({"channel": 0, "amount": 0}).to_string())));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyboard_bound_to_a_channel_plays_it_while_another_has_focus() {
+        let dir = sandbox("midi-bound");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.attach_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut LoopcraftApp, port, message| {
+            ports.sent.borrow_mut().push((port, message));
+            app.midi_input();
+        };
+        let notes = |app: &LoopcraftApp, channel: usize| {
+            let id = app.session.project.channels[channel].id;
+            app.session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| (n.key, n.start, n.len)).collect::<Vec<_>>()
+        };
+        app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
+        follow(&mut app);
+        // Keys (on MIDI channel 2 only) is bound to the bass, row 1; the piano, row 3, has focus.
+        let (bass, piano) = (1, 3);
+        app.exec("channel.input", json!({"channel": bass, "port": "Keys", "midiChannel": 2}));
+        app.exec("channel.select", json!({"channel": piano}));
+        start_take(&mut app);
+
+        // The same key on both keyboards, and on Keys' other MIDI channel: each ends on its own release.
+        play(&mut app, "Keys", [0x91, 60, 100]);
+        play(&mut app, "Pads", [0x90, 60, 100]);
+        app.transport.tick = 24.0;
+        play(&mut app, "Keys", [0x81, 60, 0]);
+        assert_eq!((app.held.len(), notes(&app, bass)), (1, vec![(60, 0, 24)]));
+        app.transport.tick = 48.0;
+        play(&mut app, "Keys", [0x90, 62, 100]);
+        app.transport.tick = 72.0;
+        play(&mut app, "Pads", [0x80, 60, 0]);
+        play(&mut app, "Keys", [0x80, 62, 0]);
+        assert!(app.held.is_empty());
+        assert_eq!((notes(&app, bass), notes(&app, piano)), (vec![(60, 0, 24)], vec![(60, 0, 72), (62, 48, 24)]));
+
+        // The binding is kept in the project file.
+        let path = dir.join("bound.loopproj").to_string_lossy().into_owned();
+        assert!(app.exec("file.save", json!({"path": path})).is_some(), "{}", app.status);
+        app.exec("channel.input", json!({"channel": bass, "port": ""}));
+        assert!(app.exec("file.open", json!({"path": path})).is_some(), "{}", app.status);
+        assert_eq!(app.session.project.input_channels("Keys", 1), [bass]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layered_midi_keys_keep_their_instruments_and_release_independently() {
+        let dir = sandbox("midi-layers");
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.attach_midi_input(Box::new(ports.clone()));
+        app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
+        follow(&mut app);
+        let play = |app: &mut LoopcraftApp, tick, status| {
+            app.transport.tick = tick;
+            ports.sent.borrow_mut().push(("Keys", [status, 60, 100]));
+            app.midi_input();
+        };
+        for _ in 0..2 {
+            app.exec("channel.add", json!({"kind": "triple-osc", "at": 0}));
+        }
+        let (bass, layer) = (app.session.project.channels[0].id, app.session.project.channels[1].id);
+        app.exec("channel.input", json!({"channel": 0, "port": "Keys"}));
+        app.exec("channel.input", json!({"channel": 1, "port": "Keys", "midiChannel": 1}));
+        app.exec("channel.select", json!({"channel": 3}));
+        start_take(&mut app);
+        play(&mut app, 0.0, 0x90);
+        assert_eq!(app.session.with_renderer(|r| r.voice_count()), 2);
+        play(&mut app, 24.0, 0x91);
+        assert_eq!(app.held.len(), 3);
+
+        app.exec("channel.input", json!({"channel": 0, "port": ""}));
+        app.exec("channel.moveDown", json!({"channel": 0}));
+        play(&mut app, 36.0, 0xA0);
+        // The log groups consecutive pressure commands and keeps the final destination.
+        let pressure = app.session.log().back().unwrap();
+        assert_eq!((pressure.command.as_str(), pressure.count), ("channel.pressure", 2));
+        let params: Value = serde_json::from_str(&pressure.params).unwrap();
+        assert_eq!((&params["channel"], &params["key"]), (&json!(0), &json!(60)));
+        play(&mut app, 48.0, 0x80);
+        assert_eq!(app.held.len(), 1);
+        app.session.with_renderer(|r| {
+            for _ in 0..200 {
+                r.render(&mut [0.0; 512]);
+            }
+            assert_eq!(r.voice_count(), 1, "the second MIDI channel still sounds");
+        });
+        play(&mut app, 96.0, 0x81);
+        assert!(app.held.is_empty());
+
+        let recorded = &app.session.project.patterns[0].notes;
+        let times = |id| recorded[&id].iter().map(|n| (n.start, n.len)).collect::<Vec<_>>();
+        assert_eq!(times(bass), [(0, 48), (24, 72)]);
+        assert_eq!(times(layer), [(0, 48)]);
+        assert_eq!(recorded.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2825,6 +2914,40 @@ mod tests {
     }
 
     #[test]
+    fn program_dial_shows_the_program_that_will_be_sent_on_release() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("options.midi", json!({}));
+        let from = rig.rect("settings.midi.program").center();
+        let to = from - vec2(0.0, 15.0);
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rig.h.input_mut().events.extend([Event::PointerMoved(from), button(from, true)]);
+        rig.frames(2);
+        rig.h.input_mut().events.push(Event::PointerMoved(to));
+        rig.frames(2);
+        let shown = rig.h.get_by_role_and_label(Role::SpinButton, "Program").value().unwrap();
+        rig.h.input_mut().events.push(button(to, false));
+        rig.frames(2);
+        let program = rig.app().session.controllers.program.program;
+        assert!(program > 0);
+        assert_eq!(shown, format!("Program {}", program + 1));
+
+        // From off (-1), a fine drag of 15 pixels lands at -0.25, which sends bank 0.
+        let from = rig.rect("settings.midi.msb").center();
+        let to = from - vec2(0.0, 15.0);
+        rig.h.input_mut().events.extend([Event::PointerMoved(from), button(from, true)]);
+        rig.frames(2);
+        rig.h.input_mut().events.extend([Event::ModifiersChanged(Modifiers::SHIFT), Event::PointerMoved(to)]);
+        rig.frames(2);
+        let shown = rig.h.get_by_role_and_label(Role::SpinButton, "Bank MSB").value().unwrap();
+        rig.h.input_mut().events.push(button(to, false));
+        rig.frames(2);
+        assert_eq!(rig.app().session.controllers.program.msb, Some(0));
+        assert_eq!(shown, "Bank MSB 0");
+    }
+
+    #[test]
     fn a_custom_velocity_curve_is_shaped_with_points_on_the_midi_tab() {
         use crate::rig::Rig;
         use egui::accesskit::Role;
@@ -2842,6 +2965,11 @@ mod tests {
         rig.click("settings.midi.0.curve");
         rig.click("settings.midi.0.curve.4");
         assert_eq!(prefs::velocity_of("Keys").curve, prefs::VelocityCurve::Custom);
+
+        ports.sent.borrow_mut().push(("Keys", [0xb0, 74, 64]));
+        rig.frames(3);
+        let message = rig.h.get_by(|node| node.role() == Role::Label && node.value().as_deref() == Some("Keys   Ch 1   CC 74 = 64"));
+        assert!(message.rect().is_positive() && rig.rect("settings.midi.monitor").contains_rect(message.rect()));
 
         // Where the struck and played velocities are on the graph.
         let plot = rig.rect("settings.midi.curve").shrink(7.0);
@@ -3034,7 +3162,7 @@ mod tests {
         // The pedal holds the key let go; lifted, it lets it go.
         play(&mut app, [0xB0, 64, 127]);
         play(&mut app, [0x80, 69, 0]);
-        assert_eq!((app.held.len(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>()), (1, vec![69]));
+        assert_eq!((app.held.len(), app.sustained.iter().map(|s| (s.0, s.2.clone())).collect::<Vec<_>>()), (1, vec![(69, Some(("Keys".into(), 0)))]));
         play(&mut app, [0xB0, 64, 0]);
         assert!(app.held.is_empty() && app.sustained.is_empty());
 
@@ -3078,7 +3206,10 @@ mod tests {
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE0, 0, 0x40]);
         assert!(app.session.project.channels[ch].volume == 0.0 && app.session.project.tempo < TEMPO_RANGE.1);
-        assert_eq!((app.pedal.as_slice(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>(), app.bent), (&[1][..], vec![62], Some((ch, 1))));
+        assert_eq!(
+            (app.pedal.as_slice(), app.sustained.iter().map(|s| (s.0, s.2.clone())).collect::<Vec<_>>(), app.bent),
+            (&[1][..], vec![(62, Some(("Keys".into(), 0)))], Some((ch, 1)))
+        );
 
         // The pedal learns the volume it is linked to, and with multilink on, tweaked, the volume
         // waits for a controller again. In one poll the pedal moves it, a knob relearns it, and the
@@ -3096,7 +3227,10 @@ mod tests {
         assert_eq!((app.pedal.as_slice(), app.session.project.channels[ch].volume), (&[1, 0][..], 1.0));
         // One pedal coming up leaves what the other still holds.
         play(&mut app, [0xB1, 64, 0]);
-        assert_eq!((app.pedal.as_slice(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>()), (&[0][..], vec![62]));
+        assert_eq!(
+            (app.pedal.as_slice(), app.sustained.iter().map(|s| (s.0, s.2.clone())).collect::<Vec<_>>()),
+            (&[0][..], vec![(62, Some(("Keys".into(), 0)))])
+        );
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE1, 0, 0x40]);
         assert!(app.pedal.is_empty() && app.sustained.is_empty() && app.held.is_empty() && app.bent.is_none());

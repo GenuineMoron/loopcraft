@@ -450,7 +450,20 @@ pub(crate) mod tests {
             vendor: "Maker".into(),
             instrument: true,
         };
-        set_installed(std::iter::once(found(0, "Keys".into())).chain((1..60).map(|n| found(n, format!("Pad {n}")))).collect());
+        // One name shared across formats and by two entries in the same file, for the
+        // Manage plugins tests. Keep the shared catalogue identical for all parallel tests.
+        let echo = |format, path: &str, id: &str| Found { format, path: path.into(), id: id.into(), ..found(0, "Echo".into()) };
+        set_installed(
+            (0..60)
+                .map(|n| match n {
+                    0 => found(0, "Keys".into()),
+                    5 => echo(loopcraft_project::Format::Vst3, "echo.vst3", "one"),
+                    6 => echo(loopcraft_project::Format::Clap, "echo.clap", "one"),
+                    7 => echo(loopcraft_project::Format::Clap, "echo.clap", "two"),
+                    _ => found(n, format!("Pad {n}")),
+                })
+                .collect(),
+        );
     }
 
     #[test]

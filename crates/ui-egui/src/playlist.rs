@@ -775,23 +775,25 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         timeline.show(ui, |ui, _| {
                             TopStrip::new(header.extent()).show(ui, |ui, _| {
                                 Stack::new().show(ui, |_, _| {});
-                                // The phrase numbers use the larger label face. Give this ruler its taller
-                                // caption line so a complete phrase label fits alongside ordinary bar numbers.
-                                let ruler_theme = craft::ui::contract::ThemeScope::new().density(craft::theme::Size::Comfortable);
-                                Stack::new().fill_width().theme(ruler_theme).show(ui, |ui, _| {
-                                    let mut ruler = TimelineRuler::new("Song position", Bind::given(playhead.unwrap_or(Tick::ZERO)))
-                                        .look(RulerLook::Music)
-                                        .hide_playhead(playhead.is_none())
-                                        .automation_key("playlist.ruler")
-                                        .tooltip("Song position: click or drag (Alt: off the grid). Ctrl+drag sets the loop region, Shift+drag selects time (right-click it to cut, copy, paste or delete it); Ctrl+click and Shift+click clear them. Right-click adds a time marker")
-                                        .sweeps(&SWEEPS)
-                                        .sweep_snap(SweepSnap::Nearest)
-                                        .snap(&targets)
-                                        .in_out(in_out);
-                                    if let Some(range) = loop_range {
-                                        ruler = ruler.work_area(range);
-                                    }
-                                    ruler_out = Some(ruler.show(ui));
+                                Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
+                                    // The phrase numbers use the larger label face. Give this ruler its taller
+                                    // caption line so a complete phrase label fits alongside ordinary bar numbers.
+                                    let ruler_theme = craft::ui::contract::ThemeScope::new().density(craft::theme::Size::Comfortable);
+                                    Stack::new().fill_width().theme(ruler_theme).show(ui, |ui, _| {
+                                        let mut ruler = TimelineRuler::new("Song position", Bind::given(playhead.unwrap_or(Tick::ZERO)))
+                                            .look(RulerLook::Music)
+                                            .hide_playhead(playhead.is_none())
+                                            .automation_key("playlist.ruler")
+                                            .tooltip("Song position: click or drag (Alt: off the grid). Ctrl+drag sets the loop region, Shift+drag selects time (right-click it to cut, copy, paste or delete it); Ctrl+click and Shift+click clear them. Right-click adds a time marker")
+                                            .sweeps(&SWEEPS)
+                                            .sweep_snap(SweepSnap::Nearest)
+                                            .snap(&targets)
+                                            .in_out(in_out);
+                                        if let Some(range) = loop_range {
+                                            ruler = ruler.work_area(range);
+                                        }
+                                        ruler_out = Some(ruler.show(ui));
+                                    });
                                     if !marks.is_empty() {
                                         markerlane::show(app, ui, &project, &marks, &targets);
                                     }

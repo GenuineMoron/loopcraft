@@ -2,20 +2,78 @@
 //! a channel or a track can be given and the menu that offers them, the installed instruments the
 //! Add menus offer, an editor's own snap picker, and the one way a tool window is configured.
 
+use craft::behavior::NavMove;
 use craft::color_ui::ui::SwatchPalette;
 use craft::theme::{Contrast, Rgba, Srgba};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::choice::GroupStyle;
+use craft::ui::contract::{
+    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, Politeness, Props as _, Role, Show as _, Sizing,
+};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::{Select, SelectLook};
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::Initial;
+use craft::ui::runtime::focus::KeyUse;
 use craft::ui::style::{StyleCx, SurfaceKind};
 use egui::{Pos2, Rect, Response, Ui};
 use loopcraft_engine::views::Snap;
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
+
+/// One keyboard stop for a read-only, scrollable log. Expose the whole history
+/// even when only a few messages fit in its viewport.
+#[derive(craft::ui::contract::Component)]
+#[component(container, unregistered)]
+pub(crate) struct History {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    history: String,
+    view: egui::Rect,
+    line: f32,
+}
+
+impl Component for History {
+    const ROLE: Role = Role::Node(egui::accesskit::Role::Log);
+    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_moves();
+    type Style = GroupStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: HistoryStyleKey) -> GroupStyle {
+        GroupStyle::default()
+    }
+
+    fn sense(&self) -> craft::behavior::Sense {
+        craft::behavior::Sense::FOCUS
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // The enclosing scroll area handles Home, End and page moves. Arrows move by a single row.
+        while let Some((key, _)) = cx.intents().take_move_where(|key, _| matches!(key, NavMove::Up | NavMove::Down)) {
+            let dy = if key == NavMove::Up { -self.line } else { self.line };
+            cx.reveal(self.view.translate(egui::vec2(0.0, dy)));
+        }
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        access.bounds(self.view).live(Politeness::Polite).value(self.history.clone());
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for History {}
+
+impl History {
+    pub(crate) fn new(ui: &Ui, history: String, line: f32) -> Self {
+        Self { common: Common::new(), props: ContainerProps::new().sizing(Sizing::FillWidth).body_gap(Gap::Tight), view: ui.clip_rect(), line, history }
+    }
+}
 
 /// Menus can read changing preset and plug-in lists. Keep them live while
 /// allowing a settled panel beside a floating editor to replay. A floating

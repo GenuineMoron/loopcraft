@@ -805,7 +805,8 @@ fn preview(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
     let key = num(p, "key").unwrap_or(f64::from(ROOT_KEY)).clamp(0.0, 127.0) as u8;
     let vel = num(p, "vel").unwrap_or(0.8) as f32;
     let hold = num(p, "hold").map_or(key, |hold| hold.clamp(0.0, 255.0) as u8);
-    s.with_renderer(|r| if on { r.hold_note(ch, key, vel, hold) } else { r.note_off(ch, hold) });
+    let strike = p["strike"].as_u64().unwrap_or_default();
+    s.with_renderer(|r| if on { r.hold_strike(ch, key, vel, hold, strike) } else { r.strike_off(ch, hold, strike) });
     Ok(Value::Null)
 }
 
