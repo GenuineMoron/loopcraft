@@ -23,8 +23,8 @@ use craft::audio::ui::load::LoadHistory;
 use craft::audio::ui::meter::{LevelMeter, MeterLook, MeterZones};
 use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotKind, ResponsePlot};
 use craft::behavior::{Axis, DragModifier, DragModifiers, EditEvent, NavShape, Roving};
-use craft::theme::Size;
 use craft::theme::variant::Tone;
+use craft::theme::{Size, Variant};
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ButtonFrame, IconButton, SwitchTones};
@@ -66,6 +66,8 @@ const CLOCK_WELL: LeastWidth = LeastWidth::Points(48);
 
 /// Room for File, Edit, Add and the overflow button in the compact desk.
 const MENU_WELL: LeastWidth = LeastWidth::Points(152);
+/// Keep the master dials aligned under the project well when all menu titles fit.
+const OPEN_MENU_WELL: LeastWidth = LeastWidth::Points(279);
 
 /// Below this width, the menu well and the permanent controls no longer fit beside the window keys.
 const COMPACT_DESK: LeastWidth = LeastWidth::Points(640);
@@ -77,7 +79,7 @@ fn full_desk(ui: &Ui) -> bool {
 }
 
 /// The production song position and snap controls in the full desk.
-const SEEK_WELL: LeastWidth = LeastWidth::Points(190);
+const SEEK_WELL: LeastWidth = LeastWidth::Points(205);
 const SNAP_WELL: LeastWidth = LeastWidth::Points(89);
 
 /// The output meter slot in the production desk. Both lanes fill the available width.
@@ -174,60 +176,78 @@ fn keyed(mut params: Value, key: Option<String>) -> Value {
     params
 }
 
-/// Toolbar glyphs use the medium icon in the same button square as other controls.
+/// Toolbar commands use the larger glyph inside the existing control square.
 fn command_icon(icon: Icon, id: &'static str) -> IconButton<'static> {
-    IconButton::command(icon.id(), id).glyphs(GlyphRole::Tool).automation_key(id)
+    IconButton::command(icon.id(), id).glyphs(GlyphRole::LargeTool).automation_key(id)
+}
+
+/// Craft tracks the six command states. The metronome sound belongs to the renderer:
+/// read it only while its menu is shown to avoid taking a lock for the replay key.
+#[derive(MemoProps)]
+struct RecordingKeys<'a> {
+    precount_bars: u32,
+    live_pass: Option<u64>,
+    #[memo_props(covered_by = "live_pass", reason = "the renderer is read and edits are sent only by the two live context menus")]
+    app: &'a mut LoopcraftApp,
+}
+
+fn recording_keys(keys: &mut RecordingKeys<'_>, ui: &mut Ui) {
+    for (id, icon) in [
+        ("options.metronome", Icon::Metronome),
+        ("options.startOnInput", Icon::Hourglass),
+        ("options.precount", Icon::Stopwatch),
+        ("options.blendNotes", Icon::Blend),
+        ("options.loopRecord", Icon::Loop),
+        ("transport.panic", Icon::Panic),
+    ] {
+        let out = command_icon(icon, id).variant(Variant::SECONDARY).show(ui);
+        if id == "options.metronome" {
+            let mut picked = None;
+            Menu::context("Metronome sound", &out.response).show(ui, |ui, _| {
+                let current = keys.app.session.with_renderer(|r| r.click_sound);
+                for sound in loopcraft_audio::ClickSound::ALL {
+                    let label = format!("{sound:?}");
+                    if MenuItem::new(label.clone()).radio_mark(sound == current).automation_key(format!("{id}.menu.{label}")).show(ui).ran {
+                        picked = Some(sound);
+                    }
+                }
+            });
+            if let Some(sound) = picked {
+                keys.app.exec(id, json!({"sound": sound}));
+            }
+        } else if id == "options.precount" {
+            let chosen = keys.precount_bars;
+            let mut picked = None;
+            Menu::context("Recording precount", &out.response).show(ui, |ui, _| {
+                for (bars, label) in [(1, "1 bar"), (2, "2 bars"), (3, "3 bars"), (4, "4 bars")] {
+                    if MenuItem::new(label)
+                        .radio_mark(chosen == bars)
+                        .automation_key(format!("options.precount.menu.{}", crate::widgets::menu_id(label)))
+                        .show(ui)
+                        .ran
+                    {
+                        picked = Some(bars);
+                    }
+                }
+            });
+            if let Some(bars) = picked {
+                keys.app.exec("options.precount", json!({"bars":bars}));
+            }
+        }
+    }
 }
 
 /// Row one: the project well, then the groups.
 fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
     project_well(app, ui);
-    group(ui, "transport", None, |ui| transport(app, ui));
+    let tall = full_desk(ui);
+    group(ui, "transport", None, |ui| transport(app, ui, tall));
     group(ui, "tempo", None, |ui| tempo(app, ui));
     group(ui, "metronome", Some(4), |ui| {
-        for (id, icon) in [
-            ("options.metronome", Icon::Metronome),
-            ("options.startOnInput", Icon::Hourglass),
-            ("options.precount", Icon::Stopwatch),
-            ("options.blendNotes", Icon::Blend),
-            ("options.loopRecord", Icon::Loop),
-            ("transport.panic", Icon::Panic),
-        ] {
-            let out = command_icon(icon, id).show(ui);
-            if id == "options.metronome" {
-                let mut picked = None;
-                Menu::context("Metronome sound", &out.response).show(ui, |ui, _| {
-                    let current = app.session.with_renderer(|r| r.click_sound);
-                    for sound in loopcraft_audio::ClickSound::ALL {
-                        let label = format!("{sound:?}");
-                        if MenuItem::new(label.clone()).radio_mark(sound == current).automation_key(format!("{id}.menu.{label}")).show(ui).ran {
-                            picked = Some(sound);
-                        }
-                    }
-                });
-                if let Some(sound) = picked {
-                    app.exec(id, json!({"sound": sound}));
-                }
-            } else if id == "options.precount" {
-                let chosen = app.session.record.precount_bars;
-                let mut picked = None;
-                Menu::context("Recording precount", &out.response).show(ui, |ui, _| {
-                    for (bars, label) in [(1, "1 bar"), (2, "2 bars"), (3, "3 bars"), (4, "4 bars")] {
-                        if MenuItem::new(label)
-                            .radio_mark(chosen == bars)
-                            .automation_key(format!("options.precount.menu.{}", crate::widgets::menu_id(label)))
-                            .show(ui)
-                            .ran
-                        {
-                            picked = Some(bars);
-                        }
-                    }
-                });
-                if let Some(bars) = picked {
-                    app.exec("options.precount", json!({"bars":bars}));
-                }
-            }
-        }
+        // A context menu can receive input outside the group. Keep it live through release.
+        let live = crate::widgets::menu_or_modal_open(ui.ctx()) || ui.input(|input| input.pointer.any_released());
+        let keys = RecordingKeys { precount_bars: app.session.record.precount_bars, live_pass: live.then(|| ui.ctx().cumulative_pass_nr()), app };
+        MemoView::new("desk.recording", keys, recording_keys).shown_out_of_view().show(ui);
     });
     group(ui, "position", Some(5), |ui| position(app, ui));
     // Rank the history beside the whole monitor. Nesting a ranked graph inside the
@@ -243,11 +263,15 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
         });
     }
     group(ui, "history", Some(3), |ui| {
-        // The focused editor supplies the command state and may have no hint of its own.
-        // Keep the toolbar's descriptions independent of which editor owns the selection.
-        for (id, icon, hint) in [("edit.undo", Icon::Undo, "Undo"), ("edit.redo", Icon::Redo, "Redo")] {
-            command_icon(icon, id).tooltip(hint).show(ui);
-        }
+        MemoView::new("desk.history", (), |_, ui| {
+            // The focused editor supplies the command state and may have no hint of its own.
+            // Keep the toolbar's descriptions independent of which editor owns the selection.
+            for (id, icon, hint) in [("edit.undo", Icon::Undo, "Undo"), ("edit.redo", Icon::Redo, "Redo")] {
+                command_icon(icon, id).variant(Variant::SECONDARY).tooltip(hint).show(ui);
+            }
+        })
+        .shown_out_of_view()
+        .show(ui);
     });
     group(ui, "actions", Some(2), |ui| {
         // Keep the ranked row in the bar. Craft tracks the command states and delivers
@@ -264,7 +288,14 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
                 match LINKS.iter().find(|link| link.0 == id) {
                     // A link opens its page; it is no command of the session.
                     Some((_, label, url)) => {
-                        if IconButton::new(icon.id()).glyphs(GlyphRole::Tool).label(*label).tooltip("Help: the manual").automation_key(id).show(ui).clicked() {
+                        if IconButton::new(icon.id())
+                            .glyphs(GlyphRole::LargeTool)
+                            .label(*label)
+                            .tooltip("Help: the manual")
+                            .automation_key(id)
+                            .show(ui)
+                            .clicked()
+                        {
                             request_open(ui.ctx(), OpenRequest::url(*url, true));
                         }
                     }
@@ -313,13 +344,14 @@ fn project_labels(project: &mut ProjectWell<'_>, ui: &mut Ui) {
 
 /// The transport capsule: the pattern/song switch, Play, Stop, and Record in its own slot. The
 /// look (`TransportLook::Sequencer`) comes from the root env.
-fn transport(app: &mut LoopcraftApp, ui: &mut Ui) {
+fn transport(app: &mut LoopcraftApp, ui: &mut Ui, tall: bool) {
     let buttons = [TransportButton::Mode, TransportButton::PlayStop, TransportButton::Stop, TransportButton::Record];
     // Play keeps production's key; the other buttons are keyed by their own ids.
     let ids = [(TransportButton::PlayStop, "play")];
-    let icons = [(TransportButton::PlayStop, Icon::Play.id()), (TransportButton::Stop, Icon::Stop.id())];
+    let icons = [(TransportButton::PlayStop, Icon::Play.id()), (TransportButton::Stop, Icon::Stop.id()), (TransportButton::Record, Icon::Record.id())];
     let bar = TransportBar::new("Transport", &buttons)
         .icons(&icons)
+        .tall_capsule(tall)
         .song(app.session.song_mode)
         .playing(app.transport.playing)
         .recording(app.recording)
@@ -609,11 +641,18 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A menu bar can shrink to its overflow button alone. Keep Add directly reachable even
     // when the window keys have to give way. Their commands remain available through View.
     let compact = ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens);
-    if compact {
-        built_apart(|| Stack::new().width(MENU_WELL)).show(ui, |ui, _| menus::menu_bar(app, ui));
-    } else {
-        menus::menu_bar(app, ui);
-    }
+    let full = full_desk(ui);
+    built_apart(|| {
+        let well = Stack::new().surface(SurfaceKind::Raised);
+        if compact {
+            well.width(MENU_WELL)
+        } else if full {
+            well.pad(Pad::Tight).least_width(OPEN_MENU_WELL)
+        } else {
+            well.pad(Pad::Tight)
+        }
+    })
+    .show(ui, |ui, _| menus::menu_bar(app, ui));
     group(ui, "volume", Some(3), |ui| {
         // The dials are knobs of the bar's row, not the standard dial a panel stands alone.
         with_env(
@@ -628,7 +667,6 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
             },
         );
     });
-    let full = full_desk(ui);
     group(ui, "seek", Some(0), |ui| {
         if full {
             built_apart(|| Stack::new().width(SEEK_WELL)).show(ui, |ui, _| seek(app, ui, Sizing::FillWidth));
@@ -637,9 +675,13 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     });
     group(ui, "modes", Some(1), |ui| {
-        for (id, icon) in [("options.typingKeyboard", Icon::Keyboard), ("options.stepEdit", Icon::StepEdit)] {
-            command_icon(icon, id).show(ui);
-        }
+        MemoView::new("desk.modes", (), |_, ui| {
+            for (id, icon) in [("options.typingKeyboard", Icon::Keyboard), ("options.stepEdit", Icon::StepEdit)] {
+                command_icon(icon, id).variant(Variant::SECONDARY).show(ui);
+            }
+        })
+        .shown_out_of_view()
+        .show(ui);
     });
     group(ui, "snap", None, |ui| {
         let snap = app.session.view.snap;
@@ -677,12 +719,12 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ui,
                 |overrides| {
                     if standard {
-                        overrides.values.set(craft::ui::buttons::ActiveLook::Ink);
+                        overrides.values.set(craft::ui::buttons::ActiveLook::Indicator);
                     }
                 },
                 |ui| {
                     for (id, icon, open) in windows {
-                        command_icon(icon, id).selected(open).show(ui);
+                        command_icon(icon, id).variant(Variant::SECONDARY).selected(open).show(ui);
                     }
                 },
             );
@@ -830,7 +872,7 @@ fn seek(app: &mut LoopcraftApp, ui: &mut Ui, sizing: Sizing) {
 /// The pattern selector: previous, the current pattern's name opening the picker, next, and add.
 fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
     if IconButton::new(Icon::Left.id())
-        .glyphs(GlyphRole::Tool)
+        .glyphs(GlyphRole::LargeTool)
         .label("Previous pattern")
         .tooltip("Previous pattern")
         .automation_key("pattern.prev")
@@ -853,7 +895,13 @@ fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(opener) = opener.inner {
         patterns::picker(app, ui, &opener.response);
     }
-    if IconButton::new(Icon::Right.id()).glyphs(GlyphRole::Tool).label("Next pattern").tooltip("Next pattern").automation_key("pattern.next").show(ui).clicked()
+    if IconButton::new(Icon::Right.id())
+        .glyphs(GlyphRole::LargeTool)
+        .label("Next pattern")
+        .tooltip("Next pattern")
+        .automation_key("pattern.next")
+        .show(ui)
+        .clicked()
     {
         app.exec("pattern.select", json!({"delta": 1}));
     }
@@ -873,7 +921,7 @@ fn replayed_desk_buttons_follow_playback_edits_and_keyboard_focus() {
     rig.frames(1);
     assert!(rig.app().transport.playing);
     let runs = last_pass_memo_runs(&rig.h.ctx);
-    for view in [std::any::type_name::<ProjectWell<'_>>(), std::any::type_name::<WindowKeys>()] {
+    for view in [std::any::type_name::<ProjectWell<'_>>(), std::any::type_name::<WindowKeys>(), std::any::type_name::<RecordingKeys<'_>>()] {
         assert!(runs.iter().any(|(name, _, run)| *name == view && *run == MemoRun::Replayed), "{view} should replay during playback");
     }
     let line = rig.rect("snap").center().y;
@@ -901,6 +949,37 @@ fn replayed_desk_buttons_follow_playback_edits_and_keyboard_focus() {
     mixer(&rig);
     rig.click("file.export");
     assert!(rig.app().session.view.export.is_some());
+}
+
+#[test]
+fn replayed_desk_commands_follow_external_edits_and_fire_once() {
+    use crate::rig::Rig;
+    use craft::behavior::Mixed;
+
+    let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.set_size(egui::vec2(1600.0, 900.0));
+    let checked = |rig: &Rig, id: &str| {
+        let tree = rig.tree();
+        tree.find_key(id).into_iter().find_map(|node| tree.toggled_of(node))
+    };
+    for id in ["options.stepEdit", "options.precount"] {
+        rig.run(id, json!({"on": true}));
+        assert_eq!(checked(&rig, id), Some(Mixed::Same(true)), "{id}");
+        rig.click(id);
+        assert_eq!(checked(&rig, id), Some(Mixed::Same(false)), "{id}");
+    }
+    rig.send("ui.focus", json!({"id": "options.typingKeyboard"}));
+    rig.key("ArrowRight");
+    assert_eq!(rig.focused().as_deref(), Some("options.stepEdit"));
+    rig.key("Enter");
+    assert!(rig.app().session.record.step_edit);
+
+    let title = rig.app().session.project.title.clone();
+    rig.run("options.project", json!({"title": "History test"}));
+    rig.click("edit.undo");
+    assert_eq!(rig.app().session.project.title, title);
+    rig.click("edit.redo");
+    assert_eq!(rig.app().session.project.title, "History test");
 }
 
 #[test]

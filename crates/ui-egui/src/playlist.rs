@@ -19,7 +19,7 @@ use craft::timeline::ui::stack::{LANE, TrackSizes, Tracks};
 use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
     SweepSnap, SwitchFaces, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView,
-    TimelineWords, TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
+    TimelineWords, TopStrip, TrackGroup, TrackNameRole, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
@@ -33,7 +33,7 @@ use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::{focus, keys};
-use craft::ui::style::{ScrollBarKind, StyleCx};
+use craft::ui::style::{ScrollBarKind, StyleCx, TypeRole};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use loopcraft_engine::views::Snap;
 use loopcraft_engine::{Held, prefs};
@@ -715,7 +715,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     with_env(
         ui,
         |overrides| {
-            overrides.values.set(HeaderLayout::NameAbove).set(SwitchFaces::AudibleLamp).set(craft::ui::buttons::SwitchTones::RecordOnly);
+            overrides
+                .values
+                .set(HeaderLayout::NameAbove)
+                .set(TrackNameRole::new(TypeRole::Body))
+                .set(SwitchFaces::AudibleLamp)
+                .set(craft::ui::buttons::SwitchTones::RecordOnly);
         },
         |ui| {
             let words = Env::of(ui).words::<TimelineWords>();
@@ -757,6 +762,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         (view, cursor, scroll) = (app.playlist.view, app.playlist.cursor, app.playlist.track_scroll);
                         let timeline = built_apart(|| {
                             let timeline = TimelineView::new("Playlist", Bind::bound(&mut view), grid::format(), end)
+                                .gap(Gap::None)
                                 .lanes()
                                 .header_extent(header.extent())
                                 .divisions(Arc::clone(&divisions))

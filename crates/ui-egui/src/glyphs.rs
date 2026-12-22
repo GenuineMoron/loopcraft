@@ -18,6 +18,7 @@ use loopcraft_engine::views::Tool;
 pub enum Icon {
     Play,
     Stop,
+    Record,
     Playlist,
     PianoRoll,
     Rack,
@@ -98,7 +99,7 @@ macro_rules! glyphs {
         }
 
         /// Each glyph's name and document, in the order of [`Icon`].
-        const DOCUMENTS: [(&str, &[u8]); 51] = [$(($name, svg!($($part),*)),)*];
+        const DOCUMENTS: [(&str, &[u8]); 52] = [$(($name, svg!($($part),*)),)*];
     };
 }
 
@@ -106,6 +107,8 @@ macro_rules! glyphs {
 glyphs! {
     Play => "loopcraft-play" [r#"<path d="M6.6 4.8 L19.2 12 L6.6 19.2 Z" fill="black" stroke="none"/>"#],
     Stop => "loopcraft-stop" [r#"<rect x="6" y="6" width="12" height="12" rx="1.5" fill="black" stroke="none"/>"#],
+    // The transport's dot uses the original 55% diameter inside the square glyph.
+    Record => "loopcraft-record" [r#"<circle cx="12" cy="12" r="6.6" fill="black" stroke="none"/>"#],
     // Clips laid along two tracks.
     Playlist => "loopcraft-playlist" [
         r#"<rect x="1.8" y="3.6" width="12" height="7.2" rx="1.44"/>"#,

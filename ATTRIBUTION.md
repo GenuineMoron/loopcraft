@@ -102,7 +102,7 @@ Nothing here was traced, sampled or copied from another product.
 
 | Asset | Where | Notes |
 |---|---|---|
-| Toolbar and editor icons | `crates/ui-egui/src/glyphs.rs` | 45 line-art SVG documents, drawn by the LoopCraft contributors |
+| Toolbar and editor icons | `crates/ui-egui/src/glyphs.rs` | 52 SVG documents drawn in code by the LoopCraft contributors, including the original solid transport glyphs and circular Record indicator |
 | Knobs, LEDs, faders, meters, step buttons, piano keys | panel modules | Framework components drawn with the theme's tokens; LoopCraft adds no artwork of its own to them |
 | Colour scheme | `crates/ui-egui/themes/loopcraft-*.json` | Our own palette in three theme documents (Charcoal: cool slate with a violet accent; Dark; Light) |
 | Drum sounds (kick, snare, clap, hats, tom) | `crates/audio/src/voice.rs` | Synthesised from sine sweeps and filtered noise; no samples |

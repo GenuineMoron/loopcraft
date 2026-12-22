@@ -15,8 +15,8 @@ use craft::theme::variant::{Emphasis, Tone};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, LeastWidth, LiveRoom, MemoProps, MemoView, Props as _, ReorderRule, Scroll, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, clicked,
+    ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, LeastWidth, LiveRoom, MemoProps, MemoView, Pad, PadEdges, Props as _, ReorderRule, Scroll,
+    SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, clicked,
 };
 use craft::ui::display::{Badge, BadgeShape, Divider, Elide, Lamp, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -1090,7 +1090,8 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, width: LeastWidth, search: &mut String)
         if height < room.height() && height > 0.0 { column.room_height(height) } else { column }
     })
     .show(ui, |ui, _| {
-        widgets::built_apart(|| Row::new().fill_width().gap(Gap::Tight)).show(ui, |ui, _| {
+        // Keep the layout key inside the header menu's edge without shortening the fader rails.
+        widgets::built_apart(|| Row::new().fill_width().gap(Gap::Tight).pad(Pad::Control).pad_edges(PadEdges::Inline)).show(ui, |ui, _| {
             Text::new(format!("Mixer – {}", name_of(desk.project, insert))).elide(Elide::End).show(ui);
             let add = IconButton::new(IconSpec::svg(IconId::new("plus")))
                 .variant(Variant::look(Emphasis::Outline, Tone::Neutral))

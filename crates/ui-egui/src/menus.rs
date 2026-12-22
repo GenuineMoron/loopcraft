@@ -8,7 +8,7 @@ use std::path::Path;
 use craft::host::target::Caps;
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::display::Divider;
-use craft::ui::menu::{Menu, MenuBar, MenuItem, MenuTitle, MenuTitlePad};
+use craft::ui::menu::{Menu, MenuBar, MenuItem, MenuTitle, MenuTitlePad, MenuTitleRole};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::open::{OpenRequest, request_open};
@@ -71,7 +71,7 @@ pub(crate) fn menu_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
         with_env(
             ui,
             |env| {
-                env.values.set(MenuTitlePad::Control);
+                env.values.set(MenuTitlePad::Compact).set(MenuTitleRole::new(craft::ui::style::TypeRole::Body));
             },
             |ui| {
                 let _ = MenuBar::new("Main menu", titles).show(ui);

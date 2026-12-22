@@ -13,7 +13,7 @@ use craft::audio::ui::step_lane::StepLane;
 use craft::behavior::Axis;
 use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, DockSide, Group, Layout as DockLayout, Node, Permissions, SplitSize, Target, Workspace};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::contract::{Bind, BodyCx, MemoProps, MemoView, PlainData, ShowContainer as _, SizeLimits, Tracked};
+use craft::ui::contract::{Bind, BodyCx, MemoProps, MemoView, Pad, PlainData, ShowContainer as _, SizeLimits, Tracked};
 use craft::ui::docking::{DividerKind, DockConfig, DockPanels, HeaderPlace, PanelSpec, PanelSpecs, SourceKind};
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::runtime::egui::areas::{FloatingWindow, floating_front_to_back};
@@ -921,10 +921,13 @@ impl PanelSpecs<Panel> for Specs {
         let least = |normal| self.compact.iter().find(|(key, _)| key == panel).map_or(normal, |(_, width)| *width);
         match panel {
             Panel::Browser => browser::spec(least(browser::LEAST_WIDTH), self.browser_limit),
-            Panel::Playlist => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(least(LEFT_RESERVE), 0.0))),
+            Panel::Playlist => PanelSpec::new(title).body_pad(Pad::Control).limits(SizeLimits::at_least(vec2(least(LEFT_RESERVE), 0.0))),
             // The roll's keys act from every control of its panel, the header's tools included (L-213).
-            Panel::PianoRoll => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(least(LEFT_RESERVE), 0.0))).command_scope(Some(piano::SCOPE)),
-            Panel::Rack | Panel::Mixer => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(least(SIDE_LEAST), 0.0))),
+            Panel::PianoRoll => {
+                PanelSpec::new(title).body_pad(Pad::Control).limits(SizeLimits::at_least(vec2(least(LEFT_RESERVE), 0.0))).command_scope(Some(piano::SCOPE))
+            }
+            Panel::Rack => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(least(SIDE_LEAST), 0.0))),
+            Panel::Mixer => PanelSpec::new(title).body_pad(Pad::Tight).limits(SizeLimits::at_least(vec2(least(SIDE_LEAST), 0.0))),
             Panel::Plugin(_) => PanelSpec::new(title).float_fits_content(),
         }
     }
