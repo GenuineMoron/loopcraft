@@ -64,7 +64,8 @@ Select automation clips of one parameter that follow each other, each starting w
 ends (on one track or on several), open the menu of one of them and choose **Merge selected clips**.
 One new clip takes their place on the first clip's track: its curve is what each of them played, at
 the same song positions, and it drives the first clip's parameter. Where two clips meet at the same
-level the new curve has a single point.
+level the new curve has a single point. The selected clips must have matching Min and Max
+settings. The merged clip keeps that output range, including when it is inverted.
 
 The curves of the clips you merged stay as they were, so their other placements in the playlist play
 on unchanged. Undo brings the clips back. Clips with a gap between them, overlapping clips, clips of
