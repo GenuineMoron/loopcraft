@@ -61,6 +61,11 @@ impl MidiOutputHost for SynthPort {
 
     fn send(&mut self, _message: &[u8]) {}
 
+    // The fixture discards both playback and patch data. Disconnected names are skipped too.
+    fn send_to(&mut self, _port: &str, _messages: &[Vec<u8>]) -> Result<(), String> {
+        Ok(())
+    }
+
     fn cue(&mut self, _cue: loopcraft_midi::sync::Cue) {}
 }
 

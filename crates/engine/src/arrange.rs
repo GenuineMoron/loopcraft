@@ -7,8 +7,8 @@ use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKi
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, channel_ids, cmd, fits_track, flag, index, missing, need, notes_mut, num, rack_full, text, tick, toggle};
-use crate::steps::{MANY, each};
+use crate::commands::{Command, channel_ids, cmd, fits_track, flag, index, missing, need, need_index, notes_mut, num, rack_full, text, tick, toggle};
+use crate::steps::{MANY, each, targets};
 use crate::{COMMANDS as ALL, Error, Result, Session};
 
 /// The playlist's time selection and tool, and what the zoom commands ask of the playlist.
@@ -279,6 +279,14 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.sort", "Sort channels", "", "", "by (name: then by mixer track | insert: ties keep their order)", sort_channels),
     cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
     cmd("channel.routeToFree", "Route to free mixer track", "", "", MANY, |s, p| each(s, p, false, route_to_free)),
+    cmd(
+        "channel.routeFrom",
+        "Route channels starting from mixer track",
+        "",
+        "",
+        "channel?, channels? (indexes; the rack's selection when neither is given), insert (the first channel's mixer track; the next ones take the tracks after it, one each)",
+        route_from,
+    ),
     cmd("options.project", "Project settings", "", "", "title? (or name), beats_per_bar? (1–32)", project_settings),
     cmd("view.tempoTapper", "Tap tempo", "View/Tap tempo", "Ctrl+Shift+T", "seconds (a clock reading; tap again within two seconds)", tap_tempo),
     cmd("view.undoHistory", "Undo history", "View/Undo history", "", "", |s, _| {
@@ -497,7 +505,7 @@ fn take_time(s: &mut Session, p: &Value, copy: bool, remove: bool) -> Result<Val
 /// keep their places below it, as far as there are tracks. Returns the new clips' indexes. A clip
 /// whose pattern, audio or automation clip is gone since it was copied is left out; with all of
 /// them gone, nothing is pasted and the command says so.
-fn place(s: &mut Session, at: Tick, top: Option<usize>, p: &Value) -> Result<Vec<usize>> {
+fn place(s: &mut Session, at: Tick, top: Option<usize>, visible: bool) -> Result<Vec<usize>> {
     let first = s.clips.clips.iter().map(|c| c.track).min().unwrap_or(0);
     let last = s.project.tracks.len().saturating_sub(1);
     let then = s.clips.from.as_ref().unwrap_or(&s.project);
@@ -516,7 +524,7 @@ fn place(s: &mut Session, at: Tick, top: Option<usize>, p: &Value) -> Result<Vec
     }
     for clip in &copies {
         fits_track(&s.project, clip.track, &clip.source)?;
-        in_sight_of(s, p, clip.track)?;
+        in_sight_of(s, visible, clip.track)?;
     }
     let clips = &mut s.edit().clips;
     let from = clips.len();
@@ -536,13 +544,14 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("nothing is copied: copy some time or some clips first".into()));
     }
     let at = tick(p, "at").or(s.view.arrange.time.map(|time| time.0)).unwrap_or_else(|| playhead(s));
+    let visible = in_sight(p)?;
     // (Refused before the song opens up: the clips land on their own tracks.)
     let last = s.project.tracks.len().saturating_sub(1);
     for clip in &s.clips.clips {
-        in_sight_of(s, p, clip.track.min(last))?;
+        in_sight_of(s, visible, clip.track.min(last))?;
     }
     ripple(s.edit(), at, at, len, false);
-    let clips = place(s, at, None, p)?;
+    let clips = place(s, at, None, visible)?;
     let end = at.saturating_add(len).min(MAX_TICK);
     s.view.arrange.time = Some((at, end));
     Ok(json!({"start": at, "end": end, "clips": clips}))
@@ -563,7 +572,7 @@ fn insert_silence(s: &mut Session, p: &Value, whole: bool) -> Result<Value> {
 fn select_clips_in_time(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
     let inside = s.project.clips.iter().enumerate().filter(|(_, c)| c.start < to && c.end() > from).map(|(i, _)| i).collect();
-    let clips = crate::workspace::grouped(&s.project, inside, in_sight(p));
+    let clips = crate::workspace::grouped(&s.project, inside, in_sight(p)?);
     Ok(select_clips(s, clips))
 }
 
@@ -590,10 +599,11 @@ fn copy_clips(s: &mut Session, p: &Value, cut: bool) -> Result<Value> {
     let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
     let from = chosen().map(|c| c.start).min().unwrap_or(0);
     let len = chosen().map(Clip::end).max().unwrap_or(0).saturating_sub(from);
-    s.clips = Clipboard { clips: chosen().map(|c| Clip { start: c.start - from, ..c.clone() }).collect(), len, from: Some(s.project.clone()) };
+    let clipboard = Clipboard { clips: chosen().map(|c| Clip { start: c.start - from, ..c.clone() }).collect(), len, from: Some(s.project.clone()) };
     if cut {
         remove_clips(s, p)?;
     }
+    s.clips = clipboard;
     Ok(json!({"copied": list.len()}))
 }
 
@@ -602,7 +612,7 @@ fn paste_clips(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("no clips are copied: cut or copy some first".into()));
     }
     let top = p.get("track").filter(|track| !track.is_null()).map(|_| track_at(s, p)).transpose()?;
-    let clips = place(s, tick(p, "at").unwrap_or_else(|| playhead(s)), top, p)?;
+    let clips = place(s, tick(p, "at").unwrap_or_else(|| playhead(s)), top, in_sight(p)?)?;
     Ok(json!({"clips": clips}))
 }
 
@@ -744,7 +754,7 @@ fn track_group(s: &mut Session, p: &Value) -> Result<Value> {
     let id = group_at(s, p)?;
     let group = s.edit().track_groups.iter_mut().find(|g| g.id == id).ok_or_else(|| Error::NotFound(format!("track group {id}")))?;
     crate::commands::set_common(p, &mut group.name, &mut group.color, &mut group.muted)?;
-    if let Some(folded) = flag(p, "folded") {
+    if let Some(folded) = flag(p, "folded")? {
         group.folded = folded;
     }
     Ok(Value::Null)
@@ -776,11 +786,17 @@ fn clip_span(s: &Session, p: &Value) -> Result<Option<(Tick, Tick)>> {
 
 /// The `clips` parameter: the clips it names and the rest of their groups, each once, in ascending order.
 pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
-    Ok(crate::workspace::grouped(&s.project, named_clips(s, p)?, in_sight(p)))
+    clips_for_edit(s, p, false)
+}
+
+pub(crate) fn clips_for_edit(s: &Session, p: &Value, alone: bool) -> Result<Vec<usize>> {
+    let visible = in_sight(p)?;
+    let clips = named_clips(s, p)?;
+    Ok(if alone { clips } else { crate::workspace::grouped(&s.project, clips, visible) })
 }
 
 /// The clips `clips` names, in order, without the rest of their groups.
-pub(crate) fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
+fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let list = p.get("clips").and_then(Value::as_array).filter(|l| !l.is_empty());
     let list = list.ok_or_else(|| Error::BadParam("'clips' (a list of clip indexes, at least one) is required".into()))?;
     let mut clips = list
@@ -798,13 +814,13 @@ pub(crate) fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
 /// `inSight`: the command acts as the playlist shows the tracks. A member of a clip group on a
 /// track folded away in its track group is left out unless named itself, and nothing lands on
 /// such a track.
-pub(crate) fn in_sight(p: &Value) -> bool {
-    p.get("inSight").and_then(Value::as_bool).unwrap_or(false)
+pub(crate) fn in_sight(p: &Value) -> Result<bool> {
+    Ok(flag(p, "inSight")?.unwrap_or(false))
 }
 
 /// Refused, with `inSight`, for a clip landing on a track folded away in its group.
-fn in_sight_of(s: &Session, p: &Value, track: usize) -> Result<()> {
-    if in_sight(p) && s.project.group_of(track).is_some_and(|g| g.folded) {
+fn in_sight_of(s: &Session, visible: bool, track: usize) -> Result<()> {
+    if visible && s.project.group_of(track).is_some_and(|g| g.folded) {
         return Err(Error::BadParam(format!("track {track} is folded away in its group: unfold the group first")));
     }
     Ok(())
@@ -824,10 +840,11 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     // Nothing to do is not an edit (a drag held against the edge asks for this every frame).
     if dstart != 0 || dtrack != 0 {
         if dtrack != 0 {
+            let visible = in_sight(p)?;
             for clip in chosen() {
                 let to = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
                 fits_track(&s.project, to, &clip.source)?;
-                in_sight_of(s, p, to)?;
+                in_sight_of(s, visible, to)?;
             }
         }
         let clips = &mut s.edit().clips;
@@ -874,7 +891,7 @@ fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = if flag(p, "alone") == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
+    let list = clips_for_edit(s, p, flag(p, "alone")?.unwrap_or(false))?;
     let mut at = 0;
     s.edit().clips.retain(|_| {
         at += 1;
@@ -904,7 +921,7 @@ fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
 fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
     let all = list.iter().all(|i| s.project.clips.get(*i).is_some_and(|c| c.muted));
-    let muted = flag(p, "muted").unwrap_or(!all);
+    let muted = flag(p, "muted")?.unwrap_or(!all);
     let clips = &mut s.edit().clips;
     for (_, clip) in clips.iter_mut().enumerate().filter(|(i, _)| list.binary_search(i).is_ok()) {
         clip.muted = muted;
@@ -1304,6 +1321,27 @@ fn route_to_free(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.insert = free;
     Ok(json!({"insert": free}))
+}
+
+/// Routes the channels, in rack order, to `insert`, `insert + 1` and on: refused as a whole when
+/// the run would start on the master or pass the last mixer track.
+fn route_from(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = targets(s, p)?;
+    let start = need_index(p, "insert")?;
+    let tracks = s.project.mixer.len();
+    if let Some(gone) = list.iter().find(|i| **i >= s.project.channels.len()) {
+        return Err(missing("channel", *gone));
+    }
+    if start == 0 || start.saturating_add(list.len()) > tracks {
+        return Err(Error::BadParam(format!("{} channels from mixer track {start} need tracks 1 to {}", list.len(), tracks.saturating_sub(1))));
+    }
+    let channels = &mut s.edit().channels;
+    for (k, i) in list.iter().enumerate() {
+        if let Some(ch) = channels.get_mut(*i) {
+            ch.insert = start + k;
+        }
+    }
+    Ok(json!({"channels": list.len(), "insert": start}))
 }
 
 fn project_settings(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2136,6 +2174,39 @@ mod tests {
             assert!(s.execute("playlist.selectSpan", &bad).is_err(), "{bad}");
         }
         assert_eq!(s.view.arrange.time, Some((384, 1152)), "a refused call keeps the selection");
+    }
+
+    #[test]
+    fn invalid_in_sight_preserves_clips_even_when_alone() {
+        let mut s = song();
+        let before = s.project.clips.clone();
+        for id in ["playlist.removeClips", "playlist.split"] {
+            let result = s.execute(id, &json!({"clips": [0], "tick": 96, "alone": true, "inSight": "yes"}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{id}: {result:?}");
+            assert_eq!(s.project.clips, before);
+        }
+    }
+
+    #[test]
+    fn invalid_cut_preserves_the_clipboard() {
+        let mut s = song();
+        run(&mut s, "playlist.copyClips", json!({"clips": [1]}));
+        assert!(matches!(s.execute("playlist.cutClips", &json!({"clips": [2], "alone": "yes"})), Err(Error::BadParam(_))));
+        run(&mut s, "playlist.pasteClips", json!({"at": 1000}));
+        assert_eq!(shapes(&s)[5..], [(1, 1000, 384, 10)]);
+    }
+
+    #[test]
+    fn invalid_or_folded_destination_preserves_clip_positions() {
+        let mut s = song();
+        let track = s.project.clips[0].track + 1;
+        run(&mut s, "playlist.groupTracks", json!({"from": track, "to": track}));
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "folded": true}));
+        for sight in [json!(1), json!("yes")] {
+            let result = s.execute("playlist.moveClips", &json!({"clips": [0], "dtrack": 1, "inSight": sight}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{sight}: {result:?}");
+            assert_eq!(s.project.clips[0].track, track - 1);
+        }
     }
 
     #[test]
@@ -3157,6 +3228,31 @@ mod tests {
         let extra = run(&mut s, "channel.add", json!({"kind": "pluck", "name": "Harp"}))["channel"].as_u64().unwrap();
         assert_eq!(run(&mut s, "channel.routeToFree", json!({"channel": extra}))["insert"], 5);
         assert_eq!((s.project.mixer[5].name.as_str(), s.insert), ("Harp", 5));
+    }
+
+    #[test]
+    fn selected_channels_route_to_one_track_or_a_run_of_tracks() {
+        let mut s = Session::default();
+        let inserts = |s: &Session| s.project.channels.iter().take(3).map(|c| c.insert).collect::<Vec<_>>();
+        run(&mut s, "channel.selectMany", json!({"channels": [0, 1, 2], "channel": 0}));
+        let before = inserts(&s);
+        assert_eq!(run(&mut s, "channel.routeFrom", json!({"insert": 4}))["channels"], 3);
+        assert_eq!(inserts(&s), [4, 5, 6]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(inserts(&s), before, "one undo step");
+        run(&mut s, "channel.set", json!({"insert": 7}));
+        assert_eq!(inserts(&s), [7, 7, 7]);
+        // A run that would pass the last track, or start on the master, changes nothing.
+        let last = s.project.mixer.len() - 1;
+        let project = s.project.clone();
+        for insert in [last, 0] {
+            assert!(matches!(s.execute("channel.routeFrom", &json!({"insert": insert})), Err(Error::BadParam(_))));
+        }
+        assert!(s.execute("channel.routeFrom", &json!({"channels": [0, 99], "insert": 1})).is_err());
+        assert_eq!(s.project, project);
+        // The run fits exactly up to the last track.
+        run(&mut s, "channel.routeFrom", json!({"channels": [2, 0], "insert": last - 1}));
+        assert_eq!(inserts(&s), [last - 1, 7, last]);
     }
 
     #[test]

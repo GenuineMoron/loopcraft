@@ -230,7 +230,8 @@ struct Desk<'a> {
     project: &'a Project,
     selected: usize,
     together: Vec<usize>,
-    channel: usize,
+    /// Read the rack selection only while a strip's menu is open. Open menus bypass strip replay.
+    session: &'a Session,
     held: &'a [f32],
     focused_strip: Option<usize>,
     meters: &'a [[f32; 2]],
@@ -337,7 +338,7 @@ pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: StripModel) {
         project: &project,
         selected,
         together: app.session.inserts(),
-        channel: app.session.channel,
+        session: &app.session,
         held: &app.mixer.held,
         focused_strip: app.mixer.focused_strip,
         meters: &app.meters,
@@ -879,7 +880,6 @@ fn level_db(gain: f32) -> f32 {
 fn strip_menu(ui: &mut Ui, desk: &Desk<'_>, i: usize, opener: &Response, menu: &str) {
     let Some(ins) = desk.project.mixer.get(i) else { return };
     let last = desk.project.mixer.len().saturating_sub(1);
-    let routed = desk.project.channels.get(desk.channel);
     let shown = Menu::context("Mixer track", opener).automation_key(menu.to_string()).show(ui, |ui, _| {
         let mut picked = None;
         if item(ui, menu, "rename", "Rename…", true) {
@@ -892,9 +892,17 @@ fn strip_menu(ui: &mut Ui, desk: &Desk<'_>, i: usize, opener: &Response, menu: &
             picked = Some(("mixer.set", json!({"insert": i, "solo": !ins.solo})));
         }
         Divider::horizontal().show(ui);
-        let route = routed.map_or_else(|| "Route selected channel here".to_string(), |ch| format!("Route {} here", ch.name));
-        if item(ui, menu, "routeChannel", route, routed.is_some_and(|ch| ch.insert != i)) {
-            picked = Some(("channel.set", json!({"channel": desk.channel, "insert": i})));
+        let channels = loopcraft_engine::steps::selection(desk.session);
+        let can_route = channels.iter().any(|&c| desk.project.channels.get(c).is_some_and(|ch| ch.insert != i));
+        if item(ui, menu, "routeChannel", "Route selected channels here", can_route) {
+            picked = Some(("channel.set", json!({"channels": channels, "insert": i})));
+        }
+        let fits = i > 0
+            && !channels.is_empty()
+            && channels.len() <= desk.project.mixer.len().saturating_sub(i)
+            && channels.iter().all(|&c| c < desk.project.channels.len());
+        if item(ui, menu, "routeChannelsFrom", "Route selected channels starting here", fits) {
+            picked = Some(("channel.routeFrom", json!({"channels": channels, "insert": i})));
         }
         Menu::submenu_row_keyed(ui, "Copy state to", format!("{menu}.copyTo"), last > 0, None, |ui, _| {
             for to in (0..=last).filter(|to| *to != i) {
@@ -935,7 +943,7 @@ fn strip_menu(ui: &mut Ui, desk: &Desk<'_>, i: usize, opener: &Response, menu: &
         desk.act(Act::Pick(dialog, command, params));
         return;
     }
-    if !matches!(command, "channel.set" | "mixer.set" | "mixer.soloRouted") {
+    if !matches!(command, "channel.set" | "channel.routeFrom" | "mixer.set" | "mixer.soloRouted") {
         desk.act(Act::Renumber);
     }
     desk.exec(command, params);
@@ -1641,6 +1649,28 @@ mod tests {
         assert_eq!(rig.value("mixer.2.peak").unwrap(), silent, "the first frame must not replay the old readout");
         rig.frames(1);
         assert!(rig.app().mixer.held.iter().all(|peak| *peak == 0.0), "falling meters must not restore the old peaks");
+    }
+
+    #[test]
+    fn strip_menu_routes_the_rack_selection_together_or_in_rack_order() {
+        let mut rig = rig();
+        let routes = |rig: &Rig| rig.app().session.project.channels.iter().take(3).map(|ch| ch.insert).collect::<Vec<_>>();
+        let before = routes(&rig);
+        rig.run("channel.selectMany", json!({"channels": [2, 0], "channel": 0}));
+        // The focused channel already goes to insert 1. The other selected channel still needs routing.
+        rig.pick(rig.rect("mixer.1.select").center(), "mixer.1.menu", "routeChannel");
+        assert_eq!(routes(&rig), [1, before[1], 1]);
+        rig.pick(rig.rect("mixer.2.select").center(), "mixer.2.menu", "routeChannelsFrom");
+        assert_eq!(routes(&rig), [2, before[1], 3]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(routes(&rig), [1, before[1], 1]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(routes(&rig), before);
+
+        rig.click_at(rig.rect("mixer.0.select").center(), json!({"button": "secondary"}));
+        let tree = rig.tree();
+        let rows = tree.find_key("mixer.0.menu.routeChannelsFrom");
+        assert!(rows.into_iter().any(|node| tree.is_disabled_key(node)), "a consecutive run cannot start at the master");
     }
 
     #[test]

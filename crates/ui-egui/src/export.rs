@@ -1,7 +1,7 @@
 //! The export dialog: what File ▸ Export's WAV, FLAC, MP3, MIDI and stems items open instead of
 //! rendering at once. It edits the [`RenderOptions`] in `Session::view.export` (so `inspect` shows
-//! them), and Export asks the host where to write and then starts `file.export` with them in the
-//! background: the dialog closes, and the render strip (`jobs.rs`) shows the export from there.
+//! them). Export asks the host for a destination and calls `file.export`. MIDI is written immediately.
+//! Audio renders in the background and the render strip (`jobs.rs`) shows its progress.
 //! The piano roll's score export ([`piano_score`]) asks the same way and writes the one channel's notes.
 
 use std::path::PathBuf;
@@ -66,9 +66,8 @@ fn dialog_of(options: &RenderOptions) -> FileDialog {
     }
 }
 
-/// Completes the suffix of the picked `path` and runs the export. The dialog's runs `file.export` with
-/// `background: true`: a started export closes the dialog, a refused one (its reason is in the hint bar) leaves it
-/// open. The piano roll's score runs `file.exportMidi` on the channel it shows.
+/// Completes the suffix of the picked `path` and runs the export. The dialog stays open on refusal.
+/// The piano roll's score runs `file.exportMidi` on the channel it shows.
 pub(crate) fn finish(app: &mut LoopcraftApp, pending: Pending, mut path: PathBuf) {
     let (dialog, format) = match pending {
         Pending::Options { dialog, options } => (dialog, options.format),
@@ -96,7 +95,7 @@ pub(crate) fn finish(app: &mut LoopcraftApp, pending: Pending, mut path: PathBuf
     }
     params["path"] = json!(path.to_string_lossy());
     // (A MIDI file is written at once: there is nothing to render.)
-    params["background"] = json!(true);
+    params["background"] = json!(options.format != Format::Midi);
     if app.exec("file.export", params).is_some() {
         app.session.view.export = None;
     }
@@ -114,11 +113,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut open = true;
     let buttons = [
         FooterButton::new("Cancel", DialogRole::Cancel).key("cancel").tooltip("Close without exporting"),
-        FooterButton::new("Export…", DialogRole::Accept)
-            .key("go")
-            .enabled(estimate.is_ok())
-            .stays_open(true)
-            .tooltip("Choose where to save, then export in the background"),
+        FooterButton::new("Export…", DialogRole::Accept).key("go").enabled(estimate.is_ok()).stays_open(true).tooltip(if options.format == Format::Midi {
+            "Choose where to save the MIDI file"
+        } else {
+            "Choose where to save, then export in the background"
+        }),
     ];
     // Enter after the export shortcut should ask for the destination. If there is
     // nothing to render, start in the options so the keyboard can change the range.
@@ -392,6 +391,23 @@ mod tests {
         }
         assert!(stems.join("01 Kick.wav").is_file());
         assert!(rig.app().session.view.export.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exporting_midi_writes_the_picked_file_without_starting_an_audio_job() {
+        let dir = sandbox("export-midi-now");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rig = Rig::with(Session::default(), 0.05);
+        rig.run("channel.step", json!({"channel": 0, "step": 0}));
+        rig.h.state_mut().invoke("file.exportMidi");
+        rig.frames(3);
+        rig.files().queue(Picked::Paths(vec![dir.join("beat")]));
+        rig.click("export.go");
+        rig.frames(3);
+        assert!(rig.app().session.view.export.is_none(), "{}", rig.app().status);
+        assert!(!rig.app().session.jobs.busy());
+        assert!(std::fs::read(dir.join("beat.mid")).unwrap().starts_with(b"MThd"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

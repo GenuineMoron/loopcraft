@@ -135,7 +135,8 @@ A rendering command (`file.export` and its siblings, `pattern.quickRender`, `pat
 `pattern.renderAndReplace`, `playlist.consolidate`) renders before it answers: the file is there,
 or the clip placed, when the result comes back. With `"background": true` it answers at once with
 `{"job": <id>, "label": …}` and the render goes on by itself, on a copy of the project as it was;
-this is what the app's own Export dialog and bounce items use.
+this is what the app's own Export dialog and bounce items use for audio. MIDI export writes the
+file before returning and rejects an enabled `background` flag with `BadParam`.
 
 | | |
 |---|---|

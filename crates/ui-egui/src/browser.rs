@@ -205,7 +205,7 @@ pub(crate) fn header(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<String> {
     let _ = Row::new().show(ui, |ui, _| {
         let opener = IconButton::new(Icon::Down.id())
             .label("Browser options")
-            .tooltip("Browser options: which tab shows, collapse all, back, add a folder")
+            .tooltip("Browser options: which tab shows, collapse all, back, add a folder, reread all folders")
             .automation_key("browser.options")
             .show(ui);
         if let Some(choice) = actions::options(ui, &opener.response, tab, back, tagged) {
@@ -255,7 +255,7 @@ fn find(app: &mut LoopcraftApp, query: String, roots: Vec<String>) -> model::Fou
 }
 
 /// The tree of this pass. The search's files are brought up to date first: the folders are walked
-/// again only when the query or the folders differ from the ones `found` was made for, so an
+/// again after a rescan or when the query or folders differ from the ones `found` was made for, so an
 /// agent's `browser.addFolder` (which changes the folders without a click here) is searched too.
 fn build(app: &mut LoopcraftApp) -> Arc<Tree> {
     let query = app.browser.query.trim().to_lowercase();
@@ -710,12 +710,8 @@ mod tests {
         assert_eq!(rig.app().browser.cursor.as_deref(), Some(folder));
     }
 
-    #[test]
-    fn the_search_clear_button_restores_the_tree() {
-        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
-        rig.run("tools.browserFind", json!({}));
-        rig.text("zzzz");
-        assert!(rig.has("browser.found.none"));
+    /// Press the clear button of the nonempty search field.
+    fn clear_search(rig: &mut Rig) {
         let tree = rig.tree();
         let clear = tree
             .find_key("browser.search")
@@ -725,6 +721,15 @@ mod tests {
             .and_then(|node| tree.bounds_of(node))
             .expect("the nonempty search has a clear button");
         rig.click_at(clear.center(), json!({}));
+    }
+
+    #[test]
+    fn the_search_clear_button_restores_the_tree() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("tools.browserFind", json!({}));
+        rig.text("zzzz");
+        assert!(rig.has("browser.found.none"));
+        clear_search(&mut rig);
         assert!(rig.app().browser.query.is_empty());
         assert!(rig.has("browser.folder.project") && !rig.has("browser.found.none"));
     }
@@ -1153,6 +1158,45 @@ mod tests {
             assert_eq!(rig.app().browser.info.as_ref().map(|(of, _)| of.clone()), Some(neighbour));
         }
         assert_eq!(before, (rig.app().session.channel, rig.app().session.project.channels.len(), rig.app().session.history().0.len()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reread_all_folders_shows_files_made_and_removed_since() {
+        let dir = crate::rig::sandbox("browser-reread");
+        let gone = dir.join("Gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        let wav = |name: &str| crate::tests_journeys::write_wav(&dir.join(name), 4_800, |i| (i as f32 * 0.05).sin() * 0.3);
+        wav("a.wav");
+        let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+        let (folder, a, kick) = (text(dir.clone()), text(dir.join("a.wav")), text(dir.join("kick.wav")));
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("browser.addFolder", json!({"path": folder}));
+        rig.click("browser.tab.files");
+        rig.click(&format!("browser.dir.{folder}"));
+        rig.click(&format!("browser.dir.{}", text(gone.clone())));
+        assert!(rig.app().browser.listing.contains(&text(gone.clone())));
+        rig.click("browser.search");
+        rig.text("kick");
+        assert!(rig.has("browser.found.none"));
+        let reread = |rig: &mut Rig| {
+            rig.click("browser.options");
+            rig.click("browser.options.menu.reread");
+        };
+
+        // A file made since shows in the same search, and in its folder once the search is cleared.
+        wav("kick.wav");
+        reread(&mut rig);
+        assert!(rig.has(&format!("browser.found.{kick}")) && !rig.has("browser.found.none"));
+        clear_search(&mut rig);
+        assert!(rig.has(&format!("browser.file.{kick}")) && rig.has(&format!("browser.file.{a}")));
+
+        // A file removed since leaves its folder, and a folder removed since closes.
+        std::fs::remove_file(dir.join("a.wav")).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        reread(&mut rig);
+        assert!(!rig.has(&format!("browser.file.{a}")) && rig.has(&format!("browser.file.{kick}")));
+        assert!(!rig.app().browser.listing.contains(&text(gone)));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

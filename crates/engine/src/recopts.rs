@@ -415,8 +415,8 @@ impl Live {
 /// playback, unless `play` is false (a record marker arms Record and must not restart a stopped song).
 fn arm(s: &mut Session, p: &Value) -> Result<Value> {
     let was = s.live.armed;
-    s.live.armed = flag(p, "on").unwrap_or(!was);
-    let play = s.record.play_on_record && flag(p, "play").unwrap_or(true);
+    let play = flag(p, "play")?.unwrap_or(true) && s.record.play_on_record;
+    s.live.armed = flag(p, "on")?.unwrap_or(!was);
     if s.live.armed && !was && play && !s.with_renderer(|r| r.playing) {
         // The renderer hears that Record is armed before it starts, so a count-in or a wait happens.
         s.sync();
@@ -427,7 +427,7 @@ fn arm(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn option(s: &mut Session, p: &Value, pick: fn(&mut RecordOptions) -> &mut bool) -> Result<Value> {
     let on = pick(&mut s.record);
-    *on = flag(p, "on").unwrap_or(!*on);
+    *on = flag(p, "on")?.unwrap_or(!*on);
     Ok(json!({"on": *on}))
 }
 
@@ -441,7 +441,7 @@ fn precount(s: &mut Session, p: &Value) -> Result<Value> {
         Some(bars) => {
             let bars = bars.as_u64().filter(|bars| (1..=u64::from(MAX_PRECOUNT_BARS)).contains(bars));
             let bars = bars.ok_or_else(|| Error::BadParam(format!("bars is a whole number from 1 to {MAX_PRECOUNT_BARS}")))?;
-            (s.record.precount_bars, s.record.precount) = (bars as u32, flag(p, "on").unwrap_or(true));
+            (s.record.precount_bars, s.record.precount) = (bars as u32, flag(p, "on")?.unwrap_or(true));
         }
     }
     Ok(json!({"on": s.record.precount, "bars": s.record.precount_bars}))
@@ -466,7 +466,7 @@ fn step_edit(s: &mut Session, p: &Value) -> Result<Value> {
 /// edit, the song stopped) it is written at the step cursor. Keys held together share a step.
 /// A MIDI key with no `channel` plays the rows assigned to its port and MIDI channel, if any.
 fn key(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = flag(p, "on").unwrap_or(true);
+    let on = flag(p, "on")?.unwrap_or(true);
     let channel = index(p, "channel", s.channel)?;
     let key = num(p, "key").unwrap_or(f64::from(ROOT_KEY)).clamp(0.0, 127.0) as u8;
     let Some(source) = InputSource::from_params(p)? else { return sound(s, channel, key, on, p) };
@@ -577,6 +577,7 @@ fn pass(s: &mut Session, p: &Value) -> Result<Value> {
 /// song ticks: it records into the pattern where the clip of it at the take's start plays it from,
 /// and that clip grows to what the pattern holds. With no such clip, one is placed there.
 fn record(s: &mut Session, p: &Value, open: &mut Option<Pass>) -> Result<Value> {
+    let (seek, song, live) = (flag(p, "seek")?.unwrap_or(false), flag(p, "song")?.unwrap_or(false), flag(p, "live")?.unwrap_or(false));
     let (from, to, before) = (tick(p, "from"), tick(p, "to"), s.project.clone());
     if from.is_some() && to.is_none() && open.as_ref().is_some_and(|pass| pass.pattern.is_none()) {
         *open = None;
@@ -620,7 +621,7 @@ fn record(s: &mut Session, p: &Value, open: &mut Option<Pass>) -> Result<Value> 
                 }
             }
         }
-        if let Some(from) = from.filter(|_| s.record.loop_record || flag(p, "seek") == Some(true)) {
+        if let Some(from) = from.filter(|_| s.record.loop_record || seek) {
             pass.from = from;
             pass.old = note_counts(&s.project, pattern);
             for (id, ahead) in std::mem::take(&mut pass.ahead) {
@@ -642,7 +643,7 @@ fn record(s: &mut Session, p: &Value, open: &mut Option<Pass>) -> Result<Value> 
         && let Some(from) = from.filter(|_| s.live.armed)
     {
         s.last_drag = None;
-        let song = flag(p, "song").unwrap_or(false).then(|| SongTake::new(&before, pattern, from));
+        let song = song.then(|| SongTake::new(&before, pattern, from));
         // A take over the song replaces notes only on the channels played: one that plays none
         // (recording audio or automation alone) leaves them as they are.
         let channel = s.project.channels.get(index(p, "channel", s.channel)?).map(|ch| ch.id).filter(|_| song.is_none());
@@ -687,7 +688,7 @@ fn record(s: &mut Session, p: &Value, open: &mut Option<Pass>) -> Result<Value> 
         }
         // The key struck sounds the step already: the playhead reaching it does not start it again.
         if s.record.record_steps
-            && flag(p, "live") == Some(true)
+            && live
             && let (Some(ch), Some(n), Some(struck)) = (s.project.channels.get(index(p, "channel", s.channel)?), notes_of(s, &event).last(), struck)
         {
             let (id, start, key) = (ch.id, n.start, n.key);

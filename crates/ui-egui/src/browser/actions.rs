@@ -146,6 +146,15 @@ fn list(app: &mut LoopcraftApp, path: &str) -> bool {
     listed["truncated"] == true
 }
 
+/// Refresh the matching open folders, closing any that vanished, and repeat the current search.
+fn reread(app: &mut LoopcraftApp, within: impl Fn(&str) -> bool) {
+    let open: Vec<String> = app.browser.listing.paths().filter(|dir| within(dir)).map(str::to_owned).collect();
+    for dir in open {
+        list(app, &dir);
+    }
+    app.browser.found = None;
+}
+
 /// Extend a truncated listing with the playable or loadable files immediately around the target.
 /// Keep only the closest file on each side while scanning, regardless of the folder's size.
 fn neighbours(listed: &mut Vec<Entry>, target: &Path) {
@@ -299,14 +308,7 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, node: &Node, act: Act) {
             app.exec("browser.removeFolder", json!({"path": path}));
             app.browser.listing.retain(|dir| !under(dir, path));
         }
-        // Rescan: everything open under it is read again. The search reads the folders again by
-        // itself once they differ from the ones it was made over.
-        (Kind::Dir { path, .. }, Act::Menu(_)) => {
-            let open: Vec<String> = app.browser.listing.paths().filter(|dir| under(dir, path)).map(str::to_string).collect();
-            for dir in open {
-                list(app, &dir);
-            }
-        }
+        (Kind::Dir { path, .. }, Act::Menu(_)) => reread(app, |dir| under(dir, path)),
         (Kind::Dir { path, .. }, Act::Click | Act::Open | Act::Expand | Act::Collapse) => {
             let open = app.browser.listing.contains(path);
             if wanted(open) != open {
@@ -386,8 +388,8 @@ pub(super) fn search_requests(app: &mut LoopcraftApp) -> Asked {
 }
 
 /// The options key's menu (`browser.options.menu.<item>`), hung from the key `opener`: which tab
-/// shows (`tab` is the one that does), Collapse all, Back (while `back` has a row), Add a folder and
-/// Clear the tags chosen (while `tagged`). What was chosen.
+/// shows (`tab` is the one that does), Collapse all, Back (while `back` has a row), Add a folder,
+/// Reread all folders and Clear the tags chosen (while `tagged`). What was chosen.
 pub(super) fn options(ui: &mut Ui, opener: &Response, tab: Tab, back: bool, tagged: bool) -> Option<Choice> {
     let keyed = "browser.options.menu";
     let shown = Menu::new("Browser options").opened_by(opener, Trigger::Click).show(ui, |ui, _| {
@@ -402,6 +404,7 @@ pub(super) fn options(ui: &mut Ui, opener: &Response, tab: Tab, back: bool, tagg
             ("collapseAll", "Collapse all", true),
             ("back", "Back", back),
             ("addFolder", "Add a folder…", true),
+            ("reread", "Reread all folders", true),
             ("clearTags", "Clear the tags chosen", tagged),
         ] {
             if MenuItem::new(label).enabled(enabled).automation_key(format!("{keyed}.{item}")).show(ui).ran {
@@ -428,6 +431,7 @@ pub(super) fn choose(app: &mut LoopcraftApp, choice: Choice) -> Option<String> {
             return Some(before);
         }
         Choice::Item("addFolder") => add_folder(app),
+        Choice::Item("reread") => reread(app, |_| true),
         Choice::Item("clearTags") => app.browser.filter.clear(),
         _ => {}
     }
