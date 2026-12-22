@@ -282,7 +282,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics)
         &id("select"),
         head,
         Sense::click(),
-        "Mixer track: click to select and see its effects, Ctrl+click or Shift+click to select several and move their faders together, double-click to rename, right-click to move, copy, save or delete it",
+        "Mixer track: click to select and see its effects, Ctrl+click or Shift+click to select several and move their faders together, double-click to rename, right-click to move, copy, save, render or delete it",
     );
     app.focus.cell(ui, head_resp.id, cell(i, 0));
     widgets::access(app, ui, head_resp.id, |node| {
@@ -513,7 +513,11 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         });
         widgets::submenu(app, ui, &format!("{menu}.width"), "Stereo width", &entry);
         ui.separator();
+        // The tracks selected together when this is one of them, as the shortcut renders.
+        let selected = app.session.inserts();
+        let render = if selected.contains(&i) { selected } else { vec![i] };
         for (label, command, params, enabled) in [
+            ("Render to audio file", "mixer.renderTracks", json!({"inserts": render, "background": true}), true),
             ("Move left", "mixer.moveInsert", json!({"insert": i, "to": i.saturating_sub(1)}), i > 1),
             ("Move right", "mixer.moveInsert", json!({"insert": i, "to": i + 1}), i > 0 && i < last),
             ("Solo with its routing", "mixer.soloRouted", json!({"insert": i}), i > 0),
@@ -549,7 +553,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         let Some(path) = app.pick(dialog) else { return };
         params["path"] = json!(path);
     }
-    if !matches!(command, "channel.set" | "mixer.set" | "mixer.saveState" | "mixer.soloRouted" | "mixer.trimUnused") {
+    if !matches!(command, "channel.set" | "mixer.set" | "mixer.saveState" | "mixer.soloRouted" | "mixer.renderTracks" | "mixer.trimUnused") {
         renumbered(app);
     }
     app.exec(command, params);

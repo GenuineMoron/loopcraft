@@ -98,8 +98,9 @@ pub const COMMANDS: &[Command] = &[
 /// value chosen from one left alone; one set otherwise holds. After that the user's choice holds
 /// again. Before 5 Find next empty had no keys of its own (F4 and Ctrl+F4 since): a command or
 /// script the user bound to one of them keeps it, and Find next empty goes without. Version 6
-/// likewise preserves existing assignments when Quantize clips gains Shift+Q.
-pub const PREFS_VERSION: u32 = 6;
+/// likewise preserves existing assignments when Quantize clips gains Shift+Q, as does version 7 when
+/// Render to audio file gains Shift+Alt+R.
+pub const PREFS_VERSION: u32 = 7;
 
 /// A page of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -689,7 +690,7 @@ impl Prefs {
                 Some((own_shortcut(&id).map(|_| id)?, usable(&keys).unwrap_or_default()))
             })
             .collect();
-        for (version, id) in [(5, "pattern.nextEmpty"), (5, "pattern.nextEmptyNoName"), (6, "playlist.quantizeClips")] {
+        for (version, id) in [(5, "pattern.nextEmpty"), (5, "pattern.nextEmptyNoName"), (6, "playlist.quantizeClips"), (7, "mixer.renderTracks")] {
             if self.version < version {
                 let mut saved = self.shortcuts.values().chain(self.script_shortcuts.values());
                 if saved.any(|keys| spelled(keys).as_deref() == own_shortcut(id)) {
@@ -1350,12 +1351,15 @@ pub(crate) mod tests {
             store(None);
             assert_eq!(stored().shortcut_of("playlist.quantizeClips"), "", "{keys}");
         }
-        for (setting, owner) in [("script_shortcuts", "Slower"), ("shortcuts", "view.mixer")] {
-            std::fs::write(&path, json!({"version": 5, (setting): {(owner): "Shift+Q"}}).to_string()).unwrap();
-            store(None);
-            let prefs = stored();
-            assert_eq!(prefs.shortcut_of("playlist.quantizeClips"), "");
-            assert_eq!(json!(prefs)[setting][owner], "Shift+Q");
+        for (version, command, keys) in [(5, "playlist.quantizeClips", "Shift+Q"), (6, "mixer.renderTracks", "Shift+Alt+R")] {
+            assert_eq!(Prefs::default().shortcut_of(command), keys);
+            for (setting, owner) in [("script_shortcuts", "Slower"), ("shortcuts", "view.mixer")] {
+                std::fs::write(&path, json!({"version": version, (setting): {(owner): keys}}).to_string()).unwrap();
+                store(None);
+                let prefs = stored();
+                assert_eq!(prefs.shortcut_of(command), "");
+                assert_eq!(json!(prefs)[setting][owner], keys);
+            }
         }
         std::fs::write(&path, kept).unwrap();
         store(None);
