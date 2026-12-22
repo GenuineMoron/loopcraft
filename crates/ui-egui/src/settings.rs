@@ -23,7 +23,7 @@ use crate::theme as t;
 use crate::widgets::{self, Icon, LINE, list, text_button};
 use crate::{AudioSettingsHost, Bound, LoopcraftApp, SystemSettingsHost, SystemSight, control};
 
-const SIZE: egui::Vec2 = vec2(480.0, 450.0);
+const SIZE: egui::Vec2 = vec2(480.0, 480.0);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 124.0;
@@ -1040,6 +1040,12 @@ fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) 
         "Keep a take of one channel as a mono file; off, as a stereo file with it on both sides",
     );
 
+    let row = rows.next(ui, "Take format");
+    let formats: Vec<(String, Value)> =
+        prefs::RECORD_BITS.iter().map(|&bits| (if bits == 32 { "32-bit float".into() } else { format!("{bits}-bit integer") }, json!(bits))).collect();
+    let hint = "The format kept takes are written in; 32-bit float keeps peaks above full scale. The device records at its own depth either way";
+    choice(app, ui, "settings.audio.recordBits", row.with_max_x(row.left() + 124.0), "record_bits", current, &formats, hint);
+
     let row = rows.next(ui, "Recording offset");
     let (offset, measure) = row.split_left_right_at_x(row.left() + 96.0);
     let hint = "Recording offset: takes are moved this much earlier on top of the latency the devices report. Drag up or down";
@@ -1865,6 +1871,35 @@ mod tests {
         assert!(screen.contains(rig.rect(&last).center()));
         rig.click(&last);
         assert_eq!(rig.app().session.prefs().metronome_track as usize, count - 1);
+    }
+
+    /// An input that records nothing: enough for the Audio tab to show its recording rows.
+    struct NoInput;
+
+    impl crate::AudioRecorder for NoInput {
+        fn start(&mut self, _: crate::TakeFile) -> Result<(), String> {
+            Err("no input".into())
+        }
+
+        fn stop(&mut self) -> Result<crate::TakeFile, String> {
+            Err("no input".into())
+        }
+    }
+
+    #[test]
+    fn the_take_format_is_picked_on_the_audio_tab_above_the_footer() {
+        let mut rig = crate::rig::Rig::hosted(loopcraft_engine::Session::default(), 1.0 / 60.0, |app| app.with_audio_recorder(Box::new(NoInput)));
+        rig.run("options.audio", json!({}));
+        let picker = "settings.audio.recordBits";
+        assert_eq!(rig.app().session.prefs().record_bits, 24);
+        rig.click(picker);
+        rig.click(&format!("{picker}.2"));
+        assert_eq!(rig.app().session.prefs().record_bits, 32);
+        rig.click(picker);
+        rig.click(&format!("{picker}.0"));
+        assert_eq!(rig.app().session.prefs().record_bits, 16);
+        // The tab's last row still clears the window's footer.
+        assert!(rig.rect(METRONOME_PICKER).bottom() < rig.rect("settings.reset").top());
     }
 
     #[test]
