@@ -1023,6 +1023,8 @@ pub struct Insert {
     pub pan: f32,
     /// Reverses the polarity of both sides after the level and pan, to line up recordings that cancel.
     pub invert: bool,
+    /// Exchanges the left and right sides after the effects, before the width, level and pan.
+    pub swap: bool,
     /// Stereo width, before the level and pan: 0 = mono, 1 = as it comes, 2 = twice the side signal.
     pub width: f32,
     pub muted: bool,
@@ -1035,14 +1037,15 @@ pub struct Insert {
 
 impl PartialEq for Insert {
     fn eq(&self, other: &Self) -> bool {
-        let Insert { instance: _, name, color, volume, pan, invert, width, muted, solo, effects, to_master, sends } = self;
-        (name, color, volume, pan, invert, width, muted, solo, effects, to_master, sends)
+        let Insert { instance: _, name, color, volume, pan, invert, swap, width, muted, solo, effects, to_master, sends } = self;
+        (name, color, volume, pan, invert, swap, width, muted, solo, effects, to_master, sends)
             == (
                 &other.name,
                 &other.color,
                 &other.volume,
                 &other.pan,
                 &other.invert,
+                &other.swap,
                 &other.width,
                 &other.muted,
                 &other.solo,
@@ -1062,6 +1065,7 @@ impl Default for Insert {
             volume: 1.0,
             pan: 0.0,
             invert: false,
+            swap: false,
             width: 1.0,
             muted: false,
             solo: false,
@@ -1359,14 +1363,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mixer_tracks_reversed_polarity_is_saved_and_older_files_load_it_off() {
+    fn a_mixer_tracks_reversed_polarity_and_swap_are_saved_and_older_files_load_them_off() {
         let mut p = Project::default();
         p.mixer[2].invert = true;
+        p.mixer[3].swap = true;
         let json = serde_json::to_string(&p).unwrap();
         let reopened = serde_json::from_str::<Project>(&json).unwrap();
         assert!(reopened.mixer[2].invert && !reopened.mixer[1].invert);
+        assert!(reopened.mixer[3].swap && !reopened.mixer[2].swap);
+        assert_ne!(reopened.mixer[3], Insert { swap: false, ..reopened.mixer[3].clone() });
         let old: Insert = serde_json::from_str(r#"{"name": "Kick", "volume": 0.5}"#).unwrap();
-        assert!(!old.invert && old.width == 1.0);
+        assert!(!old.invert && !old.swap && old.width == 1.0);
     }
 
     #[test]

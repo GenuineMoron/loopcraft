@@ -604,6 +604,7 @@ fn adopt(dst: &mut Insert, src: Insert) {
     dst.volume = within(src.volume, 0.0, 2.0, 1.0);
     dst.pan = within(src.pan, -1.0, 1.0, 0.0);
     dst.invert = src.invert;
+    dst.swap = src.swap;
     dst.width = within(src.width, 0.0, 2.0, 1.0);
     dst.effects = src
         .effects
@@ -1107,15 +1108,72 @@ mod tests {
     }
 
     #[test]
+    fn swapping_a_tracks_sides_moves_its_signal_across_before_the_pan_and_after_reopening() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        use loopcraft_audiofile::{WavFormat, encode_wav};
+        let dir = std::env::temp_dir().join(format!("loopcraft-mixer-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pulse: Vec<f32> = (0..8000).map(|i| if (8..48).contains(&(i % 400)) { 0.1 } else { 0.0 }).collect();
+        // A session playing a stereo file with sound on one side only through insert 1.
+        let session = |name: &str, channels: Vec<Vec<f32>>| {
+            let sample = dir.join(name);
+            std::fs::write(&sample, encode_wav(&loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels }, WavFormat::Float32)).unwrap();
+            let mut s = Session::default();
+            let added = s.execute("file.importSample", &json!({"path": sample})).unwrap();
+            s.execute("channel.set", &json!({"channel": &added["channel"], "insert": 1})).unwrap();
+            s.execute("playlist.addClip", &json!({"track": 0, "audio": &added["channel"], "start": 0})).unwrap();
+            s
+        };
+        let render = |s: &Session| render_offline(s.project.clone(), s.bank(), 8000, PlayMode::Song, 0.0).channels;
+        let peak = |ch: &[f32]| ch.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let sides = |s: &Session| {
+            let out = render(s);
+            (peak(&out[0]), peak(&out[1]))
+        };
+
+        let mut s = session("left.wav", vec![pulse.clone(), vec![0.0; 8000]]);
+        let (l, r) = sides(&s);
+        assert!(l > 0.02 && r < 1e-6, "left only as it comes: {l} {r}");
+        let neutral = render(&s);
+        s.execute("mixer.set", &json!({"insert": 1, "swap": true})).unwrap();
+        let assert_swapped = |s: &Session| {
+            let (sl, sr) = sides(s);
+            assert!(sl < 1e-6 && (sr - l).abs() < 1e-6, "right only, as loud: {sl} {sr}");
+        };
+        assert_swapped(&s);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(!s.project.mixer[1].swap);
+        assert_eq!(render(&s), neutral, "undo puts it back on the left");
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_swapped(&s);
+
+        let path = dir.join("swap.loopproj");
+        s.execute("file.save", &json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": path})).unwrap();
+        assert!(reopened.project.mixer[1].swap);
+        assert_swapped(&reopened);
+        reopened.execute("mixer.set", &json!({"insert": 1, "swap": false})).unwrap();
+        assert_eq!(render(&reopened), neutral, "turned off, back on the left");
+
+        // Pan acts on what the swap gives it: the right input panned hard left stays on the left.
+        let mut right = session("right.wav", vec![vec![0.0; 8000], pulse.clone()]);
+        right.execute("mixer.set", &json!({"insert": 1, "swap": true, "pan": -1.0})).unwrap();
+        let (pl, pr) = sides(&right);
+        assert!(pl > 0.02 && pr < 1e-6, "{pl} {pr}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_track_state_is_copied_saved_and_loaded_without_its_routing() {
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         run(
             &mut s,
             "mixer.set",
-            json!({"insert": 1, "name": "Drums", "volume": 0.5, "pan": -0.25, "color": "#102030", "muted": true, "invert": true, "width": 0.5}),
+            json!({"insert": 1, "name": "Drums", "volume": 0.5, "pan": -0.25, "color": "#102030", "muted": true, "invert": true, "swap": true, "width": 0.5}),
         );
-        assert!(s.project.mixer[1].invert && s.project.mixer[1].width == 0.5);
+        assert!(s.project.mixer[1].invert && s.project.mixer[1].swap && s.project.mixer[1].width == 0.5);
         run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "delay"}));
         run(&mut s, "mixer.effect", json!({"insert": 1, "slot": 0, "mix": 0.4, "param": "feedback", "value": 0.7}));
         send(&mut s, 1, 4, 1.0).unwrap();
@@ -1125,8 +1183,8 @@ mod tests {
         run(&mut s, "mixer.duplicate", json!({"insert": 1, "to": 2}));
         let (from, to) = (&s.project.mixer[1], &s.project.mixer[2]);
         assert_eq!(
-            (&to.name, to.color, to.volume, to.pan, to.invert, to.width, &to.effects),
-            (&from.name, from.color, from.volume, from.pan, true, 0.5, &from.effects)
+            (&to.name, to.color, to.volume, to.pan, to.invert, to.swap, to.width, &to.effects),
+            (&from.name, from.color, from.volume, from.pan, true, true, 0.5, &from.effects)
         );
         assert_eq!((to.muted, to.to_master, &to.sends), (false, false, &vec![Send { to: 3, level: 0.5, sidechain: false }]), "routing and mute are its own");
         for bad in [json!({"insert": 1, "to": 1}), json!({"insert": 1, "to": 999}), json!({"insert": 999, "to": 1}), json!({"insert": 1})] {
@@ -1142,7 +1200,10 @@ mod tests {
         s.insert = 6;
         assert_eq!(run(&mut s, "mixer.loadState", json!({"path": path})), json!({"effects": 1, "warnings": []}));
         let (from, to) = (&s.project.mixer[1], &s.project.mixer[6]);
-        assert_eq!((&to.name, to.volume, to.invert, &to.effects, to.muted, &to.sends), (&from.name, from.volume, true, &from.effects, false, &Vec::new()));
+        assert_eq!(
+            (&to.name, to.volume, to.invert, to.swap, &to.effects, to.muted, &to.sends),
+            (&from.name, from.volume, true, true, &from.effects, false, &Vec::new())
+        );
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project.mixer[6], Insert::default());
 
