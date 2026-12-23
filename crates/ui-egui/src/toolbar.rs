@@ -127,11 +127,11 @@ mod tests {
         rig.frames(1);
         let load = rig.rect("monitor.load");
         let memory = rig.rect("monitor.memory");
-        assert!(load.is_positive() && memory.is_positive() && load.right() <= memory.left());
+        assert!(memory.is_positive() && load.contains_rect(memory), "the whole well is the toggle: {load:?} {memory:?}");
         let undo = rig.rect("edit.undo");
         assert!(rig.has("monitor.graph"), "history missing between memory and Undo: {load:?} {memory:?} {undo:?}");
         let graph = rig.rect("monitor.graph");
-        assert!(memory.right() <= graph.left() && graph.right() <= undo.left());
+        assert!(load.contains_rect(graph) && graph.bottom() <= memory.top() && load.right() <= undo.left(), "{load:?} {graph:?} {memory:?} {undo:?}");
         // A clipped well still exposed its controls to assistive technology. Verify the actual text too.
         for area in [load, memory] {
             assert!(
@@ -153,7 +153,7 @@ mod tests {
             rig.frames(1);
             let memory = rig.rect("monitor.memory");
             let load = rig.rect("monitor.load");
-            assert!(memory.height() <= load.height() && memory.left() >= load.right(), "memory and unit should share one line: {memory:?}, {load:?}");
+            assert!(memory.height() <= 0.5 * load.height() && load.contains_rect(memory), "memory and unit should share one line: {memory:?}, {load:?}");
             for id in ["monitor.graph", "monitor.memory", "monitor.load.bar"] {
                 let at = rig.rect(id).center();
                 rig.send("ui.move", json!({"x":at.x,"y":at.y}));

@@ -6,16 +6,20 @@ use craft::behavior::NavMove;
 use craft::color_ui::ui::SwatchPalette;
 use craft::theme::{Contrast, Rgba, Srgba};
 use craft::ui::choice::GroupStyle;
+use craft::ui::contract::overlay::Opener;
+use craft::ui::contract::overlay::OverlayFit;
 use craft::ui::contract::{
-    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, Politeness, Props as _, Role, Show as _, Sizing,
+    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, Pad, Politeness, Props as _, Role, Show as _, Sizing,
 };
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Divider;
+use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::{Select, SelectLook};
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::focus::KeyUse;
+use craft::ui::runtime::pointer::press_state;
 use craft::ui::style::{StyleCx, SurfaceKind};
 use egui::{Pos2, Rect, Response, Ui};
 use loopcraft_engine::views::Snap;
@@ -81,6 +85,20 @@ impl History {
 pub(crate) fn menu_or_modal_open(ctx: &egui::Context) -> bool {
     use craft::ui::runtime::overlay::{OpenFilter, any_open, open_popups};
     any_open(ctx, OpenFilter::AnyModal) || !open_popups(ctx).is_empty()
+}
+
+/// What a replayed view shows, as one number to key it by.
+pub(crate) fn hash_of(shown: impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut state = DefaultHasher::new();
+    shown.hash(&mut state);
+    state.finish()
+}
+
+/// Whether a right click landed on `anchor` in this pass. Asking where it landed reads the pointer, which would run the
+/// memoized view around `anchor` again on every move, so ask only in a pass that brings a release.
+pub(crate) fn right_clicked(anchor: &Response) -> bool {
+    press_state(&anchor.ctx).release.is_some() && Opener::context_release_at(anchor).is_some()
 }
 
 /// Speak tenths of a percent without a trailing zero at whole values.
@@ -236,6 +254,23 @@ pub(crate) fn snap_picker(ui: &mut Ui, key: &str, main: Snap, local: Option<Snap
         .tooltip("Snap in this window: a grid of its own, or Main to follow the toolbar's")
         .show(ui);
     picked.value().map(|n| n.checked_sub(1).and_then(|at| SNAPS.get(at)).copied())
+}
+
+/// `window` opening `controls` controls wide and high, and resizable from there: what it lists comes and goes
+/// without moving its edges.
+pub(crate) fn opening<'a>(window: Dialog<'a>, ui: &Ui, controls: egui::Vec2) -> Dialog<'a> {
+    let size = controls * Env::of(ui).tokens.size.control.md;
+    window.overlay(|layer| layer.fit(OverlayFit::Resizable).size(size))
+}
+
+/// The inset a tool window's lists and controls stand in.
+pub(crate) fn inset() -> Stack<'static> {
+    built_apart(|| Stack::new().surface(SurfaceKind::Canvas).pad(Pad::Control))
+}
+
+/// The inset a picker's lists stand in, the chosen row in the accent.
+pub(crate) fn picker_inset() -> Stack<'static> {
+    built_apart(|| Stack::new().theme(crate::theme::Part::Picker.scope()).surface(SurfaceKind::Canvas).pad(Pad::Control))
 }
 
 /// A tool window as all of them are: modeless (the workspace behind it stays live), titled `title`,

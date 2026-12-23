@@ -22,8 +22,8 @@ use craft::theme::Size;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Gap, LeadSource, ListDrag, MemoProps, MemoView, Outbox, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, SizeLimits, Sizing, ThemeScope, Tracked, Trigger, bind_tracked,
+    Bind, CollectionEvent, Gap, LeadSource, ListDrag, MemoProps, MemoView, Outbox, Pad, PadEdges, PopupKind, Props as _, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, SizeLimits, Sizing, ThemeScope, Tracked, Trigger, bind_tracked,
 };
 use craft::ui::display::{Elide, Text};
 use craft::ui::docking::PanelSpec;
@@ -34,7 +34,7 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::focus::FocusRequest;
-use craft::ui::style::{StyleCx, SurfaceKind};
+use craft::ui::style::SurfaceKind;
 use craft::ui::tabs::{Tab as TabFace, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use egui::{Ui, vec2};
@@ -99,7 +99,7 @@ pub(crate) struct About {
 pub(crate) const DIVIDER_KEY: &str = "dock.browser";
 
 /// The least width the browser's column narrows to.
-pub(super) const LEAST_WIDTH: f32 = 150.0;
+pub(super) const LEAST_WIDTH: f32 = 204.0;
 
 /// The tabs in the order the tab row shows them: the tab, the name in its key, what assistive
 /// technology calls it, its glyph and its tooltip.
@@ -116,13 +116,12 @@ const STAR: TrailingPart = TrailingPart::new(0);
 
 /// The browser's column can grow to half the workspace. A floating browser has no maximum.
 pub(crate) fn spec(least: f32, limit: Option<f32>) -> PanelSpec {
-    // The centered dock header can put the title below the tools at the column's least width.
     let min = vec2(least, 0.0);
     let limits = match limit {
         Some(width) => SizeLimits::new(min, vec2(width.clamp(least, SizeLimits::BOUND), SizeLimits::BOUND)),
         None => SizeLimits::at_least(min),
     };
-    PanelSpec::new("Browser").menu_at_start().limits(limits)
+    PanelSpec::new("Browser").limits(limits)
 }
 
 /// The tone of a section's labels and glyphs: the closest semantic tone to the colour production gave it.
@@ -572,16 +571,11 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Opti
 /// dock draws the panel's surface and edge.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
     let asked = actions::search_requests(app);
-    // The dark browser sits behind its dock header. Leave the light theme's pale panel in
-    // place and avoid an extra frame around the tree in either mode.
-    let content = Stack::new().fill().gap(Gap::Tight);
-    let dark = StyleCx::of_env(ui.ctx(), &Env::of(ui)).mode() == craft::theme::Mode::Dark;
-    let content = if dark { content.surface(SurfaceKind::Background) } else { content };
-    let _ = content.show(ui, |ui, _| {
+    let _ = Stack::new().fill().gap(Gap::Tight).show(ui, |ui, _| {
         let center = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut app.browser.reveal);
         let reveal = if center { app.browser.cursor.clone() } else { back.or(asked.reveal.as_deref()).map(str::to_owned) };
         // Keep the five view icons easy to hit without increasing the spacing of the file rows.
-        Stack::new().theme(ThemeScope::new().density(Size::Comfortable)).show(ui, |ui, _| tabs(app, ui));
+        Stack::new().fill_width().surface(SurfaceKind::Canvas).theme(ThemeScope::new().density(Size::Comfortable)).show(ui, |ui, _| tabs(app, ui));
 
         // The cursor row as the pass began: a row acted on that is not it puts it on Back's list, and a
         // cursor that moved tells the panel over the footer about its file.
@@ -599,7 +593,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
             |overrides| {
                 overrides.values.set(TreeIndent::new(indent));
             },
-            |ui| visible_rows(app, ui, &tree, reveal, center),
+            // The inset keeps the scrollbar out of the reach of the divider beside the browser.
+            |ui| {
+                let inset = crate::widgets::built_apart(|| Stack::new().fill().pad(Pad::Control).pad_edges(PadEdges::Inline));
+                inset.show(ui, |ui, _| visible_rows(app, ui, &tree, reveal.clone(), center)).inner.unwrap_or_default()
+            },
         );
         details(app, ui);
         let typed = footer(app, ui, &tree, asked.focus);
