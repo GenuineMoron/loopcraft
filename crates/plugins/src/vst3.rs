@@ -52,12 +52,12 @@ pub struct Module {
     /// `None` only while the module is let go: released before the bundle is told so.
     factory: Option<ComPtr<IPluginFactory>>,
     /// The host the factory was told of (`IPluginFactory3::setHostContext`), kept as long as the factory.
-    _host: ComWrapper<Host>,
+    pub(crate) host: ComWrapper<Host>,
     pub path: PathBuf,
     pub plugins: Vec<Descriptor>,
     /// The bundle's binary, closed last; `None` for a module that is part of this program (a test's).
     library: Option<Box<dyn Binary>>,
-    crashed: AtomicU32,
+    pub(crate) crashed: AtomicU32,
 }
 
 /// A bundle's binary as it is loaded: told it is let go by [`Binary::exit`], closed as it is dropped.
@@ -89,10 +89,11 @@ static MODULES: Mutex<Vec<(PathBuf, Weak<Module>)>> = Mutex::new(Vec::new());
 /// was, so none is loaded again in this process: its code would run again on top of it.
 static CRASHED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
-/// The one name of the bundle at `path`, however the path is written: another case, a link or a
-/// `..` in it still names the same library. As written for a path that names no file.
+/// The one name of the library that loads for the bundle at `path`, however the path is written:
+/// another case, a link or a `..` in it still names the same library. As written for a path that
+/// has none.
 fn named(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    binary(path).ok().and_then(|file| std::fs::canonicalize(file).ok()).unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Notes that the bundle at `path` crashed as it loaded, and says so.
@@ -237,7 +238,7 @@ impl Module {
                 })
                 .collect()
         };
-        Ok(Arc::new(Module { factory: Some(factory), _host: host, path: path.to_path_buf(), plugins, library, crashed: AtomicU32::new(0) }))
+        Ok(Arc::new(Module { factory: Some(factory), host, path: path.to_path_buf(), plugins, library, crashed: AtomicU32::new(0) }))
     }
 
     /// An object of class `cid` from the factory, as interface `I`.
@@ -268,7 +269,7 @@ impl Module {
     fn unload(&mut self) -> Result<(), u32> {
         let Some(library) = self.library.take() else { return Ok(()) };
         // Nothing here is let go but step by step below: what a crash stops short of stays as it is.
-        let mut held = std::mem::ManuallyDrop::new((self.factory.take(), library));
+        let mut held = std::mem::ManuallyDrop::new((self.factory.take(), library, self.host.clone()));
         let crashed = self.crashed.load(Ordering::Acquire);
         if crashed != 0 {
             return Err(crashed);
@@ -279,7 +280,7 @@ impl Module {
         // into code no longer there.)
         let factory = held.0.take();
         guard::call(move || drop(factory)).and_then(|()| guard::call(|| held.1.exit()))?;
-        let (_, library) = std::mem::ManuallyDrop::into_inner(held);
+        let (_, library, _host) = std::mem::ManuallyDrop::into_inner(held);
         // Closing it runs the bundle's own unloading code too.
         guard::call(move || drop(library))
     }
@@ -333,7 +334,7 @@ thread_local! {
 }
 
 /// The host as the plugin sees it.
-struct Host;
+pub(crate) struct Host;
 
 impl Class for Host {
     type Interfaces = (IHostApplication,);

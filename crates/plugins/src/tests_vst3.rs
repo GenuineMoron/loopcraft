@@ -22,6 +22,7 @@ use vst3::Steinberg::{
     IPluginFactory2Trait, IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfoW, PFactoryInfo, TBool, TUID, int32,
     kInvalidArgument, kNoInterface, kResultFalse, kResultOk, tresult, uint32,
 };
+use vst3::com_scrape_types::Unknown;
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
 use crate::vst3::{Binary, Module, byte, hex, load, remember};
@@ -912,6 +913,48 @@ fn a_bundle_is_shared_however_its_path_is_written() {
     let again = Module::open_with(&other, || panic!("loaded again")).unwrap();
     assert!(Arc::ptr_eq(&module, &again));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn two_names_for_a_folder_are_one_bundle_only_when_the_same_library_loads() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-names-{}", std::process::id()));
+    let inside = dir.join("one.vst3").join("Contents").join(format!("{}-linux", std::env::consts::ARCH));
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(dir.join("beside")).unwrap();
+    // The folder has a library for each of two of its names: a bundle's is the one named as it is.
+    for name in ["one", "two"] {
+        std::fs::write(inside.join(name).with_extension("so"), b"stands for the library").unwrap();
+    }
+    let (one, two, beside) = (dir.join("one.vst3"), dir.join("two.vst3"), dir.join("beside").join("one.vst3"));
+    for link in [&two, &beside] {
+        std::os::unix::fs::symlink(&one, link).unwrap();
+    }
+    let load = |path: &Path| Module::with_factory(ComWrapper::new(Factory { noted: false, crashes: false }).to_com_ptr().unwrap(), path, None);
+    let first = Module::open_with(&one, || load(&one)).unwrap();
+    assert!(Arc::ptr_eq(&first, &Module::open_with(&beside, || panic!("loaded again")).unwrap()));
+    assert!(!Arc::ptr_eq(&first, &Module::open_with(&two, || load(&two)).unwrap()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_crashed_bundle_keeps_the_host_its_factory_was_told_of() {
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // How many hold the host once the bundle is let go, this test being one.
+    let holding = |crashed: u32| {
+        let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: false, crashes: false }).to_com_ptr().unwrap();
+        let module = Module::with_factory(factory, Path::new("keeping.vst3"), Some(Box::new(Closing))).unwrap();
+        let host = module.host.to_com_ptr::<IHostApplication>().unwrap();
+        module.crashed.store(crashed, Ordering::Release);
+        assert_eq!(Module::close(module).is_err(), crashed != 0);
+        let host = host.as_ptr().cast::<FUnknown>();
+        // SAFETY: a reference of the test's own, taken and given back.
+        unsafe {
+            FUnknown::add_ref(host);
+            FUnknown::release(host)
+        }
+    };
+    assert!(holding(1) > holding(0), "a factory left loaded may still call its host");
 }
 
 #[test]
