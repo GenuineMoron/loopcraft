@@ -22,7 +22,7 @@ use craft::theme::Size;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Gap, LeadSource, ListDrag, MemoProps, MemoView, Outbox, Pad, PadEdges, PopupKind, Props as _, SelectMode, Show as _,
+    Bind, CollectionEvent, Gap, LeadSource, ListDrag, MemoProps, MemoView, Outbox, Pad, PadEdges, PopupKind, Props as _, Revision, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _, SizeLimits, Sizing, ThemeScope, Tracked, Trigger, bind_tracked,
 };
 use craft::ui::display::{Elide, Text};
@@ -222,9 +222,14 @@ pub(crate) fn header(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<String> {
     chosen.and_then(|choice| actions::choose(app, choice))
 }
 
+/// The place of the tab on show in [`TABS`].
+fn shown_tab(app: &LoopcraftApp) -> usize {
+    TABS.iter().position(|(tab, ..)| *tab == app.browser.tab).unwrap_or(0)
+}
+
 /// The row of tabs, each a glyph: a click shows its tab.
 fn tabs(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let shown = TABS.iter().position(|(tab, ..)| *tab == app.browser.tab).unwrap_or(0);
+    let shown = shown_tab(app);
     let out = TabStrip::new("Browser tabs")
         .kind(TabKind::Icon)
         .shown(shown)
@@ -280,18 +285,51 @@ struct Typed {
 /// file manager) and Find. `focus` gives the search field the caret, in the pass Tools ▸
 /// Browser find asked for it. Escape clears the search; a tag picked narrows the tree to it.
 fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Typed {
-    let mut all: Vec<String> = library::tags().into_values().flatten().collect();
-    all.sort();
-    all.dedup();
+    let mut tags: Vec<String> = library::tags().into_values().flatten().collect();
+    tags.sort();
+    tags.dedup();
     // A tag that is gone narrows nothing.
-    if app.browser.filter.iter().any(|tag| !all.contains(tag)) {
-        app.browser.filter.retain(|tag| all.contains(tag));
+    if app.browser.filter.iter().any(|tag| !tags.contains(tag)) {
+        app.browser.filter.retain(|tag| tags.contains(tag));
     }
-    let filter = app.browser.filter.to_vec();
     let place = app.browser.cursor.as_deref().and_then(|key| tree.get(key)).and_then(|node| match &node.kind {
         Kind::File(path, _) | Kind::Dir { path, .. } => Some(path.clone()),
         _ => None,
     });
+    let live_pass = if focus { Some(ui.ctx().cumulative_pass_nr()) } else { crate::widgets::live_pass(ui) };
+    let mut typed = Vec::new();
+    let inputs = FooterInputs {
+        tags,
+        filter: app.browser.filter.to_vec(),
+        place,
+        query: app.browser.query.revision(),
+        focus,
+        live_pass,
+        app,
+        typed: Outbox::new(&mut typed),
+    };
+    MemoView::new("browser.footer", inputs, footer_controls).shown_out_of_view().show(ui);
+    typed.pop().unwrap_or_default()
+}
+
+/// What the footer shows. Input reaches it only in a pass that runs it, so `typed` is empty after a replay.
+#[derive(MemoProps)]
+struct FooterInputs<'a> {
+    /// Every tag in use, and the ones that narrow the tree.
+    tags: Vec<String>,
+    filter: Vec<String>,
+    /// The file or folder the cursor is on.
+    place: Option<String>,
+    query: Revision,
+    focus: bool,
+    live_pass: Option<u64>,
+    #[memo_props(covered_by = "query", reason = "the footer edits the query and the filter, both keyed, and reads nothing else of the app")]
+    app: &'a mut LoopcraftApp,
+    typed: Outbox<'a, Typed>,
+}
+
+fn footer_controls(inputs: &mut FooterInputs<'_>, ui: &mut Ui) {
+    let FooterInputs { tags: all, filter, place, focus, app, .. } = inputs;
     let file_system = actions::file_system(ui);
     // A tag to tick or untick, or `None` to clear them all.
     let mut picked: Option<Option<String>> = None;
@@ -316,7 +354,7 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
         let shown = Menu::new("Tags").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             let mut chosen = None;
             let _ = MenuItem::heading(if all.is_empty() { "No tags yet: tag a row from its menu" } else { "Show what carries" }).show(ui);
-            for tag in &all {
+            for tag in all.iter() {
                 let item = MenuItem::new(tag.clone()).check(filter.contains(tag)).automation_key(format!("browser.tags.menu.{}", menu_id(tag)));
                 if item.show(ui).ran {
                     chosen = Some(Some(tag.clone()));
@@ -343,7 +381,7 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
                 .sizing(Sizing::Fill)
                 .tooltip("Search the project, the plugins and your folders")
                 .automation_key("browser.search");
-            if focus {
+            if *focus {
                 field = field.request_focus(FocusRequest::Take);
             }
             let edit = field.show(ui);
@@ -369,10 +407,10 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
         Some(None) => app.browser.filter.clear(),
         None => {}
     }
-    if reveal && let Some(path) = &place {
+    if reveal && let Some(path) = place {
         crate::jobs::reveal(app, ui, Path::new(path));
     }
-    typed
+    inputs.typed.send(typed);
 }
 
 /// The row an arrow key in the search field moves the cursor to: the one before it (`up`) or after
@@ -575,7 +613,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
         let center = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut app.browser.reveal);
         let reveal = if center { app.browser.cursor.clone() } else { back.or(asked.reveal.as_deref()).map(str::to_owned) };
         // Keep the five view icons easy to hit without increasing the spacing of the file rows.
-        Stack::new().fill_width().surface(SurfaceKind::Canvas).theme(ThemeScope::new().density(Size::Comfortable)).show(ui, |ui, _| tabs(app, ui));
+        Stack::new().fill_width().surface(SurfaceKind::Canvas).theme(ThemeScope::new().density(Size::Comfortable)).show(ui, |ui, _| {
+            let shown = shown_tab(app);
+            crate::widgets::kept(app, ui, "browser.tabs", shown, tabs);
+        });
 
         // The cursor row as the pass began: a row acted on that is not it puts it on Back's list, and a
         // cursor that moved tells the panel over the footer about its file.

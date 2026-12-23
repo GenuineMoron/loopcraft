@@ -66,6 +66,7 @@ fn count(shape: &egui::Shape) -> usize {
     match shape {
         egui::Shape::Noop => 0,
         egui::Shape::Vec(shapes) => shapes.iter().map(count).sum(),
+        egui::Shape::PaintChunk(parts) => parts.iter().map(|part| count(&part.shape)).sum(),
         _ => 1,
     }
 }
@@ -428,6 +429,30 @@ fn an_idle_app_stops_painting_and_its_frames_keep_nothing() {
     rig.app.exec("transport.play", json!({}));
     rig.step(Vec::new());
     assert_eq!(rig.repaint, Duration::ZERO);
+}
+
+/// A reading that takes another size as the song plays (a peak's digits, an overloaded master) lays the window out a
+/// second time in the same frame: a stutter.
+#[test]
+fn playback_lays_the_window_out_once_a_frame() {
+    for (mut rig, project) in [(demo(), "demo"), (large(false, 1), "large")] {
+        let mut block = [0.0; 1600];
+        rig.app.exec("transport.play", json!({}));
+        // A track's meter takes its room when it first sounds, so the song first plays through at eight times the speed.
+        let mut play = |rig: &mut Rig, speed: usize| {
+            let before = rig.ctx.cumulative_pass_nr() - rig.ctx.cumulative_frame_nr();
+            for _ in 0..300 {
+                for _ in 0..speed {
+                    rig.app.session.with_renderer(|r| r.render(&mut block));
+                }
+                rig.step(Vec::new());
+            }
+            rig.ctx.cumulative_pass_nr() - rig.ctx.cumulative_frame_nr() - before
+        };
+        play(&mut rig, 8);
+        assert_eq!(play(&mut rig, 1), 0, "{project}: extra layout passes");
+        assert!(rig.app.transport.playing && rig.app.meters.iter().flatten().any(|level| *level > 0.0), "{project}: the song sounds");
+    }
 }
 
 /// The scaling check below cannot catch extra work on every frame at both project sizes.

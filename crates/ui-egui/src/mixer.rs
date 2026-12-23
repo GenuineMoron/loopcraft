@@ -227,7 +227,8 @@ struct Desk<'a> {
     session: &'a Session,
     held: &'a [f32],
     focused_strip: Option<usize>,
-    meters: &'a [[f32; 2]],
+    /// The tracks whose meters own a live room.
+    live: Vec<bool>,
     layout: MixerLayout,
     acts: &'a RefCell<Vec<Act>>,
 }
@@ -276,10 +277,18 @@ fn column_widths(ui: &Ui, layout: MixerLayout) -> (LeastWidth, LeastWidth) {
     (LeastWidth::Points(bank), LeastWidth::Points(rack))
 }
 
-/// A silent bridge can replay with its strip. While either channel is moving the bridge
-/// owns a live room and receives the exact stereo reading outside both memoized views.
-fn live_meter(pair: &[f32; 2]) -> bool {
-    pair.iter().any(|&level| level > METER_FLOOR)
+/// Whether the bridge of track `i` owns a live room, which receives the exact stereo reading outside both memoized
+/// views. A silent bridge replays with its strip. The room comes with the track's first sound and stays until the song
+/// stops and the level has fallen: a strip that takes or leaves one lays the whole mixer out again.
+fn live_meter(app: &LoopcraftApp, i: usize) -> bool {
+    let sounded = app.transport.playing && app.mixer.held.get(i).is_some_and(|&held| held > METER_FLOOR);
+    sounded || app.meters.get(i).into_iter().flatten().any(|&level| level > METER_FLOOR)
+}
+
+/// The held peak as its readout shows it, in tenths of a decibel, and whether it is over full scale: a peak that rises
+/// by less changes nothing on the strip.
+fn peak_shown(held: f32) -> (i32, bool) {
+    ((level_db(held.max(1e-4)) * 10.0).round() as i32, held > 1.0)
 }
 
 /// Reuse a settled desk only while its active bridges, peak holds and controls match.
@@ -295,11 +304,8 @@ pub(super) fn content(app: &LoopcraftApp) -> Option<u64> {
     }
     let mut state = DefaultHasher::new();
     (mixer.focused_strip, &mixer.search).hash(&mut state);
-    for level in &mixer.held {
-        level.max(METER_FLOOR).to_bits().hash(&mut state);
-    }
-    for pair in &app.meters {
-        live_meter(pair).hash(&mut state);
+    for (i, held) in mixer.held.iter().enumerate() {
+        (peak_shown(*held), live_meter(app, i)).hash(&mut state);
     }
     Some(state.finish())
 }
@@ -339,7 +345,7 @@ pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: PanelModel) {
         session: &app.session,
         held: &app.mixer.held,
         focused_strip: app.mixer.focused_strip,
-        meters: &app.meters,
+        live: (0..project.mixer.len()).map(|i| live_meter(app, i)).collect(),
         layout,
         acts: &acts,
     };
@@ -483,8 +489,8 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
                     }
                     // StripRow already decides which strips are in sight. Keep its focus
                     // tracking around both real and replayed controls.
-                    let live = desk.meters.get(i).is_some_and(live_meter);
-                    let peak = desk.held.get(i).copied().unwrap_or_default().max(METER_FLOOR).to_bits();
+                    let live = desk.live.get(i).is_some_and(|live| *live);
+                    let peak = peak_shown(desk.held.get(i).copied().unwrap_or_default());
                     let inputs = StripInputs { desk, model: desk.model, stamp: desk.stamps.of(i), i, short, live, peak };
                     MemoView::new(("mixer.strip", i), inputs, draw_strip).shown_out_of_view().layout_version(desk.model.layout).show(ui)
                 });
@@ -569,7 +575,7 @@ struct StripInputs<'a> {
     i: usize,
     short: bool,
     live: bool,
-    peak: u32,
+    peak: (i32, bool),
     #[memo_props(
         covered_by = "model",
         reason = "stamp tracks edits, model selections and layout. The strip keys its held peak and whether it leaves a meter room"
@@ -585,7 +591,7 @@ fn meter_room(i: usize) -> LiveRoom {
 /// and their clips are managed by Craft, including when the bank scrolls.
 pub(super) fn show_live_meters(app: &LoopcraftApp, ui: &mut Ui) {
     for (i, pair) in app.meters.iter().enumerate() {
-        if live_meter(pair) {
+        if live_meter(app, i) {
             let held = app.mixer.held.get(i).copied().unwrap_or_default();
             let _ = meter_room(i).show(ui, |ui| meter_bridge(ui, i, *pair, held));
         }
@@ -730,6 +736,8 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) -> [Option<egui::Id>; 3
         // Use a quiet tile at rest and reserve the warning colour for a clipped peak.
         let look = if clipped { Variant::look(Emphasis::Solid, Tone::Bad) } else { Variant::look(Emphasis::Filled, Tone::Neutral) };
         let button = Button::new(db(held))
+            // One width for every reading: a readout that took another would measure the whole mixer again as it plays.
+            .room_for("+88.8")
             .frame(craft::ui::buttons::ButtonFrame::Dropdown)
             .tight()
             .sizing(Sizing::FillWidth)

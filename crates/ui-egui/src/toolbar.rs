@@ -135,7 +135,7 @@ mod tests {
         // A clipped well still exposed its controls to assistive technology. Verify the actual text too.
         for area in [load, memory] {
             assert!(
-                rig.h.output().shapes.iter().any(|shape| visible_text(&shape.shape, area.intersect(shape.clip_rect))),
+                rig.painted().iter().any(|shape| visible_text(&shape.shape, area.intersect(shape.clip_rect))),
                 "the monitor shows text in {area:?}, with load {load:?}, memory {memory:?}, graph {graph:?}, undo {undo:?}"
             );
         }
@@ -210,7 +210,7 @@ mod tests {
         // Check well inside the filled portion, away from the short segment over full scale.
         let ink = |key: &str| {
             let at = rig.rect(key).center();
-            rig.h.output().shapes.iter().rev().filter(|shape| shape.clip_rect.contains(at)).find_map(|shape| fill(&shape.shape, at)).unwrap()
+            rig.painted().iter().rev().filter(|shape| shape.clip_rect.contains(at)).find_map(|shape| fill(&shape.shape, at)).unwrap()
         };
         let left = ink("monitor.peak.left");
         let right = ink("monitor.peak.right");
