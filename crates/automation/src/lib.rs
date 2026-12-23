@@ -80,8 +80,9 @@ impl Backend for Bridge {
         let result = client.call(method, params.clone());
         if client.is_broken() {
             // Never sent again: the app may have carried it out before the connection was lost.
-            return result
-                .map_err(|why| format!("lost the app's reply: {why}; '{method}' may or may not have run, so check with `inspect` before trying again"));
+            return result.map_err(|why| {
+                format!("the connection to the app failed: {why}; '{method}' may or may not have run, so check with `inspect` before trying again")
+            });
         }
         result
     }
