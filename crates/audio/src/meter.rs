@@ -74,11 +74,10 @@ const ANNEX_2: [[i16; TAPS]; PHASES] = [
     [-68, 122, -218, 390, -838, 7964, 1125, -487, 272, -161, 90, 14],
 ];
 
-/// The true peak of one side as the Loudness Meter reads it: the last [`TAPS`] samples, read
-/// through [`ANNEX_2`] between the sixth and seventh newest, and never less than the sixth newest.
-/// None of the four phases falls on a sample, so a tone near half the rate whose samples catch its
-/// crests reads lower between them than on them (a ramped 19.2 kHz tone at 48 kHz, a quarter of a
-/// dB). (The Maximizer reads its input through [`TruePeak`].)
+/// The true peak of one side between its samples, as the Loudness Meter reads it: the last
+/// [`TAPS`] samples, read through [`ANNEX_2`] between the sixth and seventh newest. None of the four
+/// phases falls on a sample, so the meter also counts each sample as it arrives
+/// ([`Loudness::process`]). (The Maximizer reads its input through [`TruePeak`].)
 #[derive(Default)]
 pub(crate) struct MeterPeak {
     recent: [f32; TAPS],
@@ -93,8 +92,7 @@ impl MeterPeak {
         }
         self.at = (self.at + 1) % TAPS;
         let oldest_first = || self.recent.iter().cycle().skip(self.at);
-        let sample = oldest_first().nth(TAPS / 2).map_or(0.0, |x| x.abs());
-        ANNEX_2.iter().map(|phase| phase.iter().zip(oldest_first()).map(|(w, x)| f32::from(*w) * x).sum::<f32>().abs() / 8192.0).fold(sample, f32::max)
+        ANNEX_2.iter().map(|phase| phase.iter().zip(oldest_first()).map(|(w, x)| f32::from(*w) * x).sum::<f32>().abs() / 8192.0).fold(0.0, f32::max)
     }
 }
 
@@ -370,7 +368,10 @@ impl Loudness {
         for (l, r) in l.iter().zip(r) {
             for ((x, sections), peak) in [l, r].into_iter().zip(&mut self.weighting).zip(&mut self.peaks) {
                 let x = if x.is_finite() { *x } else { 0.0 };
-                self.peak = self.peak.max(peak.push(x));
+                // The sample counts as it arrives: the filter reads between samples six behind, and a
+                // true peak is never below a sample (a tone near half the rate whose samples catch its
+                // crests reads lower between them than on them).
+                self.peak = self.peak.max(x.abs()).max(peak.push(x));
                 let weighted = sections.iter_mut().fold(f64::from(x), |x, section| section.process(x));
                 self.sum += weighted * weighted;
             }

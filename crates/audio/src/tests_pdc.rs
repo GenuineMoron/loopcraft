@@ -250,6 +250,21 @@ fn the_loudness_meter_never_reads_a_true_peak_under_the_samples() {
 }
 
 #[test]
+fn the_loudness_meter_publishes_a_peak_no_lower_than_any_sample_it_has_taken_in() {
+    // 4,800 frames of silence at 48 kHz, the last at full scale, read at the 100 ms update that
+    // frame completes: nothing after it lets the interpolator catch up.
+    let sr = 48000.0;
+    let (mut meter, key) = (meter::Loudness::new(sr), [Vec::new(), Vec::new()]);
+    let ctx = more::Ctx { key: &key, sr, tempo: 120.0, song: more::Song::default(), mix: 1.0 };
+    let mut click = vec![0.0; 4800];
+    if let Some(last) = click.last_mut() {
+        *last = 1.0;
+    }
+    meter.process(&click, &click, &ctx);
+    assert!(meter.readings()[3] >= 0.0, "{} dBTP for a sample at 0 dB", meter.readings()[3]);
+}
+
+#[test]
 fn a_maximizer_that_looks_ahead_holds_the_peaks_between_the_samples_and_distorts_less() {
     let maximizer = |ms: f32, gain: f32, ceiling: f32, input: &[f32]| {
         through(plugin_with(PluginKind::Maximizer, &[(mx::GAIN, gain), (mx::CEILING, ceiling), (mx::LOOKAHEAD, ms)]), input)
