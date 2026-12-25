@@ -265,6 +265,52 @@ fn the_loudness_meter_publishes_a_peak_no_lower_than_any_sample_it_has_taken_in(
 }
 
 #[test]
+fn the_loudness_meter_forgets_the_last_song_when_it_starts_again() {
+    // A full-scale tone while the song plays and on while it stands still (a tail, live input),
+    // then the song started again on silence: the peak is the new run's, which is nothing, not the
+    // tone still held between the samples.
+    let sr = 48000.0;
+    let (mut meter, key) = (meter::Loudness::new(sr), [Vec::new(), Vec::new()]);
+    let ctx = |tps: f64| more::Ctx { key: &key, sr, tempo: 120.0, song: more::Song { tps, stopped: tps == 0.0, ..more::Song::default() }, mix: 1.0 };
+    let tone = cosine(sr, 1000.0, 0.0, 4800);
+    meter.process(&tone, &tone, &ctx(1.0));
+    meter.process(&tone[..480], &tone[..480], &ctx(0.0));
+    let silence = vec![0.0; 4800];
+    meter.process(&silence, &silence, &ctx(1.0));
+    assert!(meter.readings()[3] < -60.0, "{} dBTP for a run of silence", meter.readings()[3]);
+}
+
+#[test]
+fn the_loudness_meter_reads_peaks_between_samples_as_close_as_the_manual_says() {
+    // The manual: steady tones up to 20 kHz read at most 0.3 dB low, a short burst at most 0.8 dB.
+    for sr in [44100.0f32, 48000.0] {
+        for (a, b) in tones_near_half_the_rate(sr) {
+            for turn in 0..24 {
+                let tone = cosine(sr, sr * a as f32 / b as f32, std::f64::consts::TAU * f64::from(turn) / 24.0, 4800);
+                let read = metered(sr, &tone);
+                assert!(read > -0.3, "{a}/{b} of {sr} Hz, {turn}/24 of a turn in: {read} dBTP");
+            }
+        }
+        // A burst whose crest, at 0 dB, falls anywhere between two samples, up to 20 kHz.
+        for hz in [0.35 * sr, 0.42 * sr, 20000.0] {
+            for k in 0..16 {
+                let at = 2048.0 + f64::from(k) / 16.0;
+                let burst: Vec<f32> = (0..4096)
+                    .map(|i| {
+                        let t = i as f64 - at;
+                        let x = std::f64::consts::PI * 0.03 * t;
+                        let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+                        (sinc * sinc * (std::f64::consts::TAU * f64::from(hz) / f64::from(sr) * t).cos()) as f32
+                    })
+                    .collect();
+                let read = metered(sr, &burst);
+                assert!(read > -0.8, "a burst at {hz} Hz, its crest {k}/16 past a sample at {sr} Hz: {read} dBTP");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_maximizer_that_looks_ahead_holds_the_peaks_between_the_samples_and_distorts_less() {
     let maximizer = |ms: f32, gain: f32, ceiling: f32, input: &[f32]| {
         through(plugin_with(PluginKind::Maximizer, &[(mx::GAIN, gain), (mx::CEILING, ceiling), (mx::LOOKAHEAD, ms)]), input)

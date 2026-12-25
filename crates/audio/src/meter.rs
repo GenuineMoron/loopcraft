@@ -362,6 +362,8 @@ impl Loudness {
         let moving = ctx.song.tps > 0.0;
         if moving && !self.moving {
             (self.blocks, self.energy, self.peak) = ([0; BINS], [0.0; BINS], 0.0);
+            // (and what the filter still holds from before, or its first readings would be of that)
+            self.peaks = Default::default();
             (self.steps, self.passed, self.sum) = (0, 0, 0.0);
         }
         self.moving = moving;
